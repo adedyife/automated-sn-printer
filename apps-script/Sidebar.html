@@ -379,6 +379,33 @@
     .toast.show { transform: translateY(0); opacity: 1; }
     .toast.error { background: #991B1B; }
 
+    /* Turbo Scan Card */
+    .turbo-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; gap: 6px; }
+    .turbo-badge {
+      font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 999px;
+      background: #F1F5F9; color: var(--ink-muted); white-space: nowrap;
+    }
+    .turbo-badge.syncing { background: var(--blue-bg); color: var(--blue-ink); }
+    .turbo-badge.ok { background: var(--emerald-bg); color: var(--emerald-ink); }
+    .turbo-badge.err { background: var(--red-bg); color: var(--red-ink); cursor: pointer; }
+    .mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 7px; }
+    .mode-btn {
+      padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border);
+      background: #F8FAFC; color: var(--ink-muted); font-family: inherit;
+      font-size: 11px; font-weight: 700; cursor: pointer; transition: all 0.12s ease;
+    }
+    .mode-btn:hover { border-color: var(--border-strong); color: var(--ink); }
+    .mode-btn.swap.active { background: var(--blue-bg); border-color: #93C5FD; color: var(--blue-ink); }
+    .mode-btn.refurb.active { background: var(--amber-bg); border-color: #FCD34D; color: var(--amber-ink); }
+    .scan-input {
+      width: 100%; border: 1.5px solid var(--border-strong); border-radius: 9px;
+      padding: 8px 10px; font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+      font-size: 12px; font-weight: 600; color: var(--ink); background: #FFFFFF;
+      outline: none; transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .scan-input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14); }
+    .turbo-meta { margin-top: 5px; font-size: 10px; color: var(--ink-subtle); display: flex; justify-content: space-between; gap: 6px; }
+
     @keyframes pulse {
       0% { transform: scale(0.95); opacity: 0.55; }
       70% { transform: scale(1.9); opacity: 0; }
@@ -399,7 +426,7 @@
         </div>
         <div>
           <div class="brand-title">SN Print Studio</div>
-          <div class="brand-sub">Zebra ZT411 · Multi-User Console</div>
+          <div class="brand-sub">Zebra ZT411 &middot; Multi-User Console</div>
         </div>
       </div>
       <button id="refreshBtn" class="icon-btn" title="Refresh status" onclick="manualRefresh()">
@@ -422,7 +449,7 @@
       <div class="agent-meta">
         <div id="printerName" class="agent-printer">Printer: Waiting for laptop agent</div>
         <div class="agent-host">
-          <span id="agentHost">Laptop: —</span>
+          <span id="agentHost">Laptop: &mdash;</span>
           <span id="agentDpi"></span>
         </div>
       </div>
@@ -454,6 +481,23 @@
         <button id="createTabBtn" class="create-tab-btn" onclick="handleCreateTab()">Create</button>
       </div>
       <div id="queuedChips" class="queued-chips" style="display:none;"></div>
+    </div>
+
+    <!-- Turbo Scan Card -->
+    <div class="card">
+      <div class="turbo-head">
+        <span class="section-title">Turbo Scan</span>
+        <span id="turboStatusPill" class="turbo-badge" onclick="handleTurboBadgeClick()">Ready</span>
+      </div>
+      <div class="mode-switch">
+        <button id="modeSwapBtn" type="button" class="mode-btn swap active" onclick="setTurboMode('SWAP')">SWAP (S)</button>
+        <button id="modeRefurbBtn" type="button" class="mode-btn refurb" onclick="setTurboMode('REFURB')">REFURB (R)</button>
+      </div>
+      <input id="turboScanInput" class="scan-input" type="text" autocomplete="off" spellcheck="false" placeholder="Click here &amp; scan at any speed..." onkeydown="handleTurboKeydown(event)" onpaste="handleTurboPaste(event)" />
+      <div class="turbo-meta">
+        <span>Tab flips mode &middot; U80 auto-raw</span>
+        <span id="turboCounter">0 buffered</span>
+      </div>
     </div>
 
     <!-- KPI Strip -->
@@ -607,7 +651,7 @@
       var printerRaw = (state.agent && state.agent.printerTarget) || '';
       var printerClean = printerRaw.replace(/^win:\/\//, '').replace(/^tcp:\/\//, 'TCP ');
       document.getElementById('printerName').textContent = printerClean || 'Printer: Not yet reported';
-      document.getElementById('agentHost').textContent = 'Laptop: ' + ((state.agent && state.agent.hostname) || '—');
+      document.getElementById('agentHost').textContent = 'Laptop: ' + ((state.agent && state.agent.hostname) || '-');
       document.getElementById('agentDpi').textContent =
         state.agent && state.agent.dpi ? state.agent.dpi + ' DPI' : '';
 
@@ -622,7 +666,7 @@
           var sh = sheets[sIdx];
           var summary =
             sh.pendingRows > 0
-              ? sh.pendingRows + ' pending · ' + sh.pendingStickers + ' sticker' + (sh.pendingStickers === 1 ? '' : 's')
+              ? sh.pendingRows + ' pending \u00b7 ' + sh.pendingStickers + ' sticker' + (sh.pendingStickers === 1 ? '' : 's')
               : 'Clear';
           var selAttr = sh.name === selectedTab ? ' selected' : '';
           optHtml += '<option value="' + escapeHtml(sh.name) + '"' + selAttr + '>' + escapeHtml(sh.name) + ' (' + summary + ')</option>';
@@ -732,9 +776,9 @@
             '<div class="queue-item">' +
               '<div style="min-width:0;">' +
                 '<div class="queue-sn">' + escapeHtml(item.sn) + '</div>' +
-                '<div class="queue-meta">Row ' + item.rowNumber + ' · ' + escapeHtml(item.width) + ' × ' + escapeHtml(item.height) + ' in</div>' +
+                '<div class="queue-meta">Row ' + item.rowNumber + ' \u00b7 ' + escapeHtml(item.width) + ' \u00d7 ' + escapeHtml(item.height) + ' in</div>' +
               '</div>' +
-              '<span class="' + qtyClass + '">×' + item.copies + '</span>' +
+              '<span class="' + qtyClass + '">\u00d7' + item.copies + '</span>' +
             '</div>';
         }
         html += '</div>';
@@ -756,7 +800,7 @@
               '<span class="act-dot ' + (isErr ? 'err' : 'ok') + '"></span>' +
               '<div class="act-main">' +
                 '<div class="act-msg">' + escapeHtml(b.summary || b.message || 'Batch completed') + '</div>' +
-                '<div class="act-sub">' + tabTag + '<span>' + escapeHtml(b.hostname || 'Laptop') + ' · ' + relativeTime(b.timestamp) + '</span></div>' +
+                '<div class="act-sub">' + tabTag + '<span>' + escapeHtml(b.hostname || 'Laptop') + ' \u00b7 ' + relativeTime(b.timestamp) + '</span></div>' +
               '</div>' +
             '</div>';
         }
@@ -869,7 +913,7 @@
         .withSuccessHandler(function (res) {
           renderState(res.state);
           if (res.switchedSheet) {
-            showToast('Switched to "' + selectedTab + '" — highlight rows and click Reprint again');
+            showToast('Switched to "' + selectedTab + '" - highlight rows and click Reprint again');
           } else if (res.requeued > 0) {
             showToast('Queued ' + res.requeued + ' row(s) on "' + selectedTab + '"');
           } else {
@@ -904,6 +948,129 @@
           showToast(err.message || 'Failed to update setting', true);
         })
         .setAutoPrintMode(enabled, selectedTab);
+    }
+
+    var turboMode = 'SWAP';
+    var turboQueue = [];
+    var turboInFlight = false;
+    var turboTimer = null;
+    var turboHasError = false;
+
+    function updateTurboUi(pillState, pillText) {
+      var pill = document.getElementById('turboStatusPill');
+      var counter = document.getElementById('turboCounter');
+      if (counter) {
+        counter.textContent = turboQueue.length + ' buffered';
+      }
+      if (!pill) return;
+      if (pillState) {
+        pill.className = 'turbo-badge' + (pillState === 'idle' ? '' : ' ' + pillState);
+        pill.textContent = pillText || 'Ready';
+        turboHasError = pillState === 'err';
+      }
+    }
+
+    function setTurboMode(nextMode, keepFocus) {
+      turboMode = nextMode === 'REFURB' ? 'REFURB' : 'SWAP';
+      document.getElementById('modeSwapBtn').className = 'mode-btn swap' + (turboMode === 'SWAP' ? ' active' : '');
+      document.getElementById('modeRefurbBtn').className = 'mode-btn refurb' + (turboMode === 'REFURB' ? ' active' : '');
+      if (keepFocus !== false) {
+        document.getElementById('turboScanInput').focus();
+      }
+    }
+
+    function enqueueTurboLines(lines, mode) {
+      var added = 0;
+      for (var i = 0; i < lines.length; i += 1) {
+        var raw = String(lines[i] || '').trim();
+        if (!raw) continue;
+        turboQueue.push({ mode: mode, raw: raw });
+        added += 1;
+      }
+      if (added > 0) {
+        updateTurboUi('syncing', 'Buffered ' + turboQueue.length);
+        scheduleTurboFlush();
+      }
+    }
+
+    function handleTurboKeydown(event) {
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        setTurboMode(turboMode === 'SWAP' ? 'REFURB' : 'SWAP', true);
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        var input = document.getElementById('turboScanInput');
+        var val = String(input.value || '').trim();
+        input.value = '';
+        if (val) {
+          enqueueTurboLines(val.split(/\r?\n/), turboMode);
+        }
+      }
+    }
+
+    function handleTurboPaste(event) {
+      var clip = event.clipboardData || window.clipboardData;
+      var text = clip ? clip.getData('text') : '';
+      if (!text) return;
+      if (text.indexOf('\n') !== -1 || text.indexOf('\r') !== -1) {
+        event.preventDefault();
+        document.getElementById('turboScanInput').value = '';
+        enqueueTurboLines(text.split(/\r?\n/), turboMode);
+      }
+    }
+
+    function handleTurboBadgeClick() {
+      if (turboHasError && !turboInFlight && turboQueue.length > 0) {
+        flushTurboQueue();
+      }
+    }
+
+    function scheduleTurboFlush() {
+      clearTimeout(turboTimer);
+      if (turboInFlight) return;
+      if (turboQueue.length >= 25) {
+        flushTurboQueue();
+      } else {
+        turboTimer = setTimeout(flushTurboQueue, 120);
+      }
+    }
+
+    function flushTurboQueue() {
+      clearTimeout(turboTimer);
+      if (turboInFlight || turboQueue.length === 0) return;
+      var target = selectedTab;
+      if (!target) {
+        showToast('Select a Target Sheet first', true);
+        updateTurboUi('err', 'No sheet');
+        return;
+      }
+
+      var batch = turboQueue.splice(0, turboQueue.length);
+      turboInFlight = true;
+      updateTurboUi('syncing', 'Syncing ' + batch.length + '...');
+
+      google.script.run
+        .withSuccessHandler(function (res) {
+          turboInFlight = false;
+          if (res && res.state) {
+            renderState(res.state);
+          }
+          if (turboQueue.length > 0) {
+            updateTurboUi('syncing', 'Syncing ' + turboQueue.length + '...');
+            flushTurboQueue();
+          } else {
+            updateTurboUi('ok', 'Synced ' + (res && res.appended ? res.appended : batch.length));
+          }
+        })
+        .withFailureHandler(function (err) {
+          turboQueue = batch.concat(turboQueue);
+          turboInFlight = false;
+          updateTurboUi('err', 'Retry (' + turboQueue.length + ')');
+          showToast(err && err.message ? err.message : 'Turbo Scan sync failed - click Retry', true);
+        })
+        .appendRapidScans(target, batch);
     }
 
     fetchState(true);

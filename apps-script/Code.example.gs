@@ -13,6 +13,14 @@ const PROP_AGENT_STATE = 'SN_AGENT_STATE';
 const PROP_AUTO_PRINT = 'SN_AUTO_PRINT';
 const PROP_AUTO_PRINT_TAB = 'SN_AUTO_PRINT_TAB';
 const PROP_RECENT = 'SN_RECENT_BATCHES';
+const PROP_SCAN_QUEUE = 'SN_SCAN_QUEUE_V1';
+const CACHE_KEY_CONFIG = 'SN_PRINT_CFG_V1';
+const CACHE_KEY_COLS_PREFIX = 'SN_SHEET_COLS_V1_';
+const CACHE_KEY_DRAINER = 'SN_SCAN_DRAINER_V1';
+const CACHE_KEY_BLOB_PREFIX = 'SN_SCAN_BLOB_V1_';
+const META_CACHE_TTL_SEC = 60;
+const DRAINER_LEASE_SEC = 20;
+const DRAINER_BUDGET_MS = 22000;
 
 function onOpen() {
   SpreadsheetApp.getUi()
@@ -167,10 +175,61 @@ function getConfigMap(ss) {
   return { hasConfigSheet: true, map: map };
 }
 
-function isConfiguredPrintSheet(ss, sheetName) {
+function invalidateSheetMetaCache(sheetName) {
+  try {
+    var cache = CacheService.getDocumentCache();
+    if (!cache) return;
+    cache.remove(CACHE_KEY_CONFIG);
+    if (sheetName) {
+      cache.remove(CACHE_KEY_COLS_PREFIX + sheetName);
+    }
+  } catch (_) {}
+}
+
+function getCachedConfigMap(ss) {
+  try {
+    var cache = CacheService.getDocumentCache();
+    if (cache) {
+      var cached = cache.get(CACHE_KEY_CONFIG);
+      if (cached) return JSON.parse(cached);
+      var fresh = getConfigMap(ss);
+      cache.put(CACHE_KEY_CONFIG, JSON.stringify(fresh), META_CACHE_TTL_SEC);
+      return fresh;
+    }
+  } catch (_) {}
+  return getConfigMap(ss);
+}
+
+function getCachedSheetColumns(sheet) {
+  var sheetName = sheet.getName();
+  var cacheKey = CACHE_KEY_COLS_PREFIX + sheetName;
+  try {
+    var cache = CacheService.getDocumentCache();
+    if (cache) {
+      var cached = cache.get(cacheKey);
+      if (cached) return JSON.parse(cached);
+    }
+  } catch (_) {}
+
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) {
+    return { serial: -1, swap: -1, refurb: -1, width: -1, height: -1, copies: -1, status: -1, updatedAt: -1 };
+  }
+  var headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var cols = detectSheetColumns(headerRow);
+  try {
+    var cacheWrite = CacheService.getDocumentCache();
+    if (cacheWrite) {
+      cacheWrite.put(cacheKey, JSON.stringify(cols), META_CACHE_TTL_SEC);
+    }
+  } catch (_) {}
+  return cols;
+}
+
+function isConfiguredPrintSheetFast(ss, sheetName) {
   if (!sheetName) return false;
   if (RESERVED_SHEET_NAMES.indexOf(sheetName.toUpperCase()) !== -1) return false;
-  var cfg = getConfigMap(ss);
+  var cfg = getCachedConfigMap(ss);
   if (cfg.hasConfigSheet) {
     var entry = cfg.map[sheetName.toLowerCase()];
     return Boolean(entry && entry.enabled);
@@ -190,9 +249,10 @@ function formatScannedSerial(rawVal, suffix) {
   return base + '  ' + suffix;
 }
 
-function findNextSnRow(sheet, snCol1Based) {
-  var lastRow = Math.max(sheet.getLastRow(), 2);
-  var vals = sheet.getRange(2, snCol1Based, lastRow - 1, 1).getDisplayValues();
+function findNextSnRow(sheet, snCol1Based, knownLastRow) {
+  var rawLast = typeof knownLastRow === 'number' ? knownLastRow : sheet.getLastRow();
+  if (rawLast < 2) return 2;
+  var vals = sheet.getRange(2, snCol1Based, rawLast - 1, 1).getDisplayValues();
   for (var i = vals.length - 1; i >= 0; i -= 1) {
     if (String(vals[i][0] || '').trim() !== '') {
       return i + 2 + 1;
@@ -201,26 +261,356 @@ function findNextSnRow(sheet, snCol1Based) {
   return 2;
 }
 
+function readScanQueueState(docProps) {
+  var raw = docProps.getProperty(PROP_SCAN_QUEUE);
+  if (!raw) return { seq: 0, items: [] };
+  try {
+    var parsed = JSON.parse(raw);
+    return {
+      seq: Number(parsed && parsed.seq) || 0,
+      items: Array.isArray(parsed && parsed.items) ? parsed.items : [],
+    };
+  } catch (_) {
+    return { seq: 0, items: [] };
+  }
+}
+
+function writeScanQueueState(docProps, state) {
+  docProps.setProperty(PROP_SCAN_QUEUE, JSON.stringify(state));
+}
+
+function sortPoppedScanEntries(popped) {
+  var sorted = popped.slice().sort(function (a, b) {
+    return (a.t - b.t) || (a.q - b.q);
+  });
+
+  var groups = {};
+  for (var i = 0; i < sorted.length; i += 1) {
+    var item = sorted[i];
+    if (typeof item.c !== 'number' || typeof item.r !== 'number') continue;
+    var gk = item.n + '|' + item.c;
+    if (!groups[gk]) groups[gk] = [];
+    groups[gk].push(i);
+  }
+
+  for (var gkKey in groups) {
+    var idxs = groups[gkKey];
+    if (idxs.length < 2) continue;
+    var sub = [];
+    for (var gi = 0; gi < idxs.length; gi += 1) {
+      sub.push(sorted[idxs[gi]]);
+    }
+    sub.sort(function (a, b) {
+      return (a.r - b.r) || (a.t - b.t) || (a.q - b.q);
+    });
+    for (var gj = 0; gj < idxs.length; gj += 1) {
+      sorted[idxs[gj]] = sub[gj];
+    }
+  }
+
+  return sorted;
+}
+
+function drainScanQueue(ss, drainerId, budgetDeadlineMs) {
+  var docProps = PropertiesService.getDocumentProperties();
+  var cache = CacheService.getDocumentCache();
+  var lock = LockService.getDocumentLock();
+  var deadline = budgetDeadlineMs || (Date.now() + DRAINER_BUDGET_MS);
+  var restartDrain = false;
+  var isFirstBatch = true;
+
+  try {
+    while (Date.now() < deadline) {
+      if (isFirstBatch) {
+        isFirstBatch = false;
+        Utilities.sleep(180);
+      }
+
+      var popped = [];
+      lock.waitLock(15000);
+      try {
+        var qState = readScanQueueState(docProps);
+        if (qState.items.length > 0) {
+          popped = qState.items;
+          writeScanQueueState(docProps, { seq: qState.seq, items: [] });
+        }
+      } finally {
+        lock.releaseLock();
+      }
+
+      if (popped.length === 0) {
+        Utilities.sleep(150);
+        var drainedAll = false;
+        lock.waitLock(15000);
+        try {
+          var recheck = readScanQueueState(docProps);
+          if (recheck.items.length > 0) {
+            popped = recheck.items;
+            writeScanQueueState(docProps, { seq: recheck.seq, items: [] });
+          } else {
+            if (cache && cache.get(CACHE_KEY_DRAINER) === drainerId) {
+              cache.remove(CACHE_KEY_DRAINER);
+            }
+            drainedAll = true;
+          }
+        } finally {
+          lock.releaseLock();
+        }
+        if (drainedAll) return;
+      }
+
+      popped = sortPoppedScanEntries(popped);
+
+      var bySheet = {};
+      var sheetOrder = [];
+      for (var i = 0; i < popped.length; i += 1) {
+        var entry = popped[i];
+        var serials = null;
+        if (entry.k && cache) {
+          var blobJson = cache.get(entry.k);
+          if (blobJson) {
+            try {
+              serials = JSON.parse(blobJson);
+            } catch (_) {
+              serials = null;
+            }
+            cache.remove(entry.k);
+          }
+        } else if (Array.isArray(entry.v)) {
+          serials = entry.v;
+        }
+        if (!serials || serials.length === 0) continue;
+
+        if (!bySheet[entry.n]) {
+          bySheet[entry.n] = [];
+          sheetOrder.push(entry.n);
+        }
+        for (var j = 0; j < serials.length; j += 1) {
+          bySheet[entry.n].push(serials[j]);
+        }
+      }
+
+      for (var sIdx = 0; sIdx < sheetOrder.length; sIdx += 1) {
+        var targetName = sheetOrder[sIdx];
+        var sheetSerials = bySheet[targetName];
+        if (!sheetSerials || sheetSerials.length === 0) continue;
+
+        var sheet = ss.getSheetByName(targetName);
+        if (!sheet) continue;
+
+        var cols = getCachedSheetColumns(sheet);
+        if (cols.serial === -1) continue;
+
+        var lastRow = sheet.getLastRow();
+        var snCol1 = cols.serial + 1;
+        var targetRow = findNextSnRow(sheet, snCol1, lastRow);
+        var values2D = [];
+        for (var vi = 0; vi < sheetSerials.length; vi += 1) {
+          values2D.push([sheetSerials[vi]]);
+        }
+
+        var targetRange = sheet.getRange(targetRow, snCol1, values2D.length, 1);
+        targetRange.setNumberFormat('@');
+        targetRange.setValues(values2D);
+
+        if (targetRow <= lastRow) {
+          var overlapCount = Math.min(values2D.length, lastRow - targetRow + 1);
+          if (cols.status >= 0) {
+            sheet.getRange(targetRow, cols.status + 1, overlapCount, 1).clearContent();
+          }
+          if (cols.updatedAt >= 0) {
+            sheet.getRange(targetRow, cols.updatedAt + 1, overlapCount, 1).clearContent();
+          }
+        }
+      }
+
+      SpreadsheetApp.flush();
+      if (cache) {
+        cache.put(CACHE_KEY_DRAINER, drainerId, DRAINER_LEASE_SEC);
+      }
+    }
+  } finally {
+    try {
+      lock.waitLock(15000);
+      try {
+        var remaining = readScanQueueState(docProps);
+        if (remaining.items.length > 0 && Date.now() < deadline + 3000) {
+          if (cache) {
+            var currentOwner = cache.get(CACHE_KEY_DRAINER);
+            if (!currentOwner || currentOwner === drainerId) {
+              cache.put(CACHE_KEY_DRAINER, drainerId, DRAINER_LEASE_SEC);
+              restartDrain = true;
+            }
+          }
+        } else if (cache && cache.get(CACHE_KEY_DRAINER) === drainerId) {
+          cache.remove(CACHE_KEY_DRAINER);
+        }
+      } finally {
+        lock.releaseLock();
+      }
+    } catch (_) {}
+  }
+
+  if (restartDrain && Date.now() < deadline + 3000) {
+    drainScanQueue(ss, drainerId, deadline);
+  }
+}
+
+function enqueueAndDrainScans(ss, eventTimeMs, sheetName, formattedItems, sourceMeta) {
+  var docProps = PropertiesService.getDocumentProperties();
+  var cache = CacheService.getDocumentCache();
+  var drainerId = Utilities.getUuid();
+  var lock = LockService.getDocumentLock();
+  var shouldDrain = false;
+
+  lock.waitLock(15000);
+  try {
+    var qState = readScanQueueState(docProps);
+    var nextSeq = qState.seq + 1;
+    var entry;
+    if (formattedItems.length > 40 && cache) {
+      var blobKey = CACHE_KEY_BLOB_PREFIX + nextSeq + '_' + eventTimeMs + '_' + Math.floor(Math.random() * 100000);
+      cache.put(blobKey, JSON.stringify(formattedItems), 300);
+      entry = { t: eventTimeMs, q: nextSeq, n: sheetName, k: blobKey };
+    } else {
+      entry = { t: eventTimeMs, q: nextSeq, n: sheetName, v: formattedItems };
+    }
+    if (sourceMeta && typeof sourceMeta.col === 'number' && typeof sourceMeta.row === 'number') {
+      entry.c = sourceMeta.col;
+      entry.r = sourceMeta.row;
+    }
+    qState.seq = nextSeq;
+    qState.items.push(entry);
+    writeScanQueueState(docProps, qState);
+
+    if (!cache || !cache.get(CACHE_KEY_DRAINER)) {
+      if (cache) {
+        cache.put(CACHE_KEY_DRAINER, drainerId, DRAINER_LEASE_SEC);
+      }
+      shouldDrain = true;
+    }
+  } finally {
+    lock.releaseLock();
+  }
+
+  if (shouldDrain) {
+    drainScanQueue(ss, drainerId);
+  }
+}
+
+function appendRapidScans(tabName, entries) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { ok: true, appended: 0, state: getSidebarState(tabName) };
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var targetName = String(tabName || '').trim();
+  if (!targetName || !isConfiguredPrintSheetFast(ss, targetName)) {
+    throw new Error('Sheet "' + (targetName || '(none)') + '" is not enabled in PRINT_SHEETS.');
+  }
+
+  var sheet = ss.getSheetByName(targetName);
+  if (!sheet) {
+    throw new Error('Sheet tab "' + targetName + '" was not found.');
+  }
+
+  var cols = getCachedSheetColumns(sheet);
+  if (cols.serial === -1) {
+    throw new Error('Column SN was not found on "' + targetName + '".');
+  }
+
+  var snRows = [];
+  var swapRows = [];
+  var refurbRows = [];
+  for (var i = 0; i < entries.length; i += 1) {
+    var item = entries[i];
+    if (!item) continue;
+    var raw = String(item.raw || '').trim();
+    if (!raw) continue;
+    var mode = String(item.mode || 'SWAP').toUpperCase() === 'REFURB' ? 'REFURB' : 'SWAP';
+    var snVal = formatScannedSerial(raw, mode === 'REFURB' ? 'R' : 'S');
+    if (!snVal) continue;
+    snRows.push([snVal]);
+    if (mode === 'REFURB') {
+      refurbRows.push([raw]);
+    } else {
+      swapRows.push([raw]);
+    }
+  }
+
+  if (snRows.length === 0) {
+    return { ok: true, appended: 0, state: getSidebarState(targetName) };
+  }
+
+  var lock = LockService.getDocumentLock();
+  lock.waitLock(15000);
+  try {
+    var lastRow = sheet.getLastRow();
+    var snCol1 = cols.serial + 1;
+    var targetSnRow = findNextSnRow(sheet, snCol1, lastRow);
+    var snRange = sheet.getRange(targetSnRow, snCol1, snRows.length, 1);
+    snRange.setNumberFormat('@');
+    snRange.setValues(snRows);
+
+    if (targetSnRow <= lastRow) {
+      var overlapCount = Math.min(snRows.length, lastRow - targetSnRow + 1);
+      if (cols.status >= 0) {
+        sheet.getRange(targetSnRow, cols.status + 1, overlapCount, 1).clearContent();
+      }
+      if (cols.updatedAt >= 0) {
+        sheet.getRange(targetSnRow, cols.updatedAt + 1, overlapCount, 1).clearContent();
+      }
+    }
+
+    if (cols.swap >= 0 && swapRows.length > 0) {
+      var swapCol1 = cols.swap + 1;
+      var targetSwapRow = findNextSnRow(sheet, swapCol1, lastRow);
+      var swapRange = sheet.getRange(targetSwapRow, swapCol1, swapRows.length, 1);
+      swapRange.setNumberFormat('@');
+      swapRange.setValues(swapRows);
+    }
+
+    if (cols.refurb >= 0 && refurbRows.length > 0) {
+      var refurbCol1 = cols.refurb + 1;
+      var targetRefurbRow = findNextSnRow(sheet, refurbCol1, lastRow);
+      var refurbRange = sheet.getRange(targetRefurbRow, refurbCol1, refurbRows.length, 1);
+      refurbRange.setNumberFormat('@');
+      refurbRange.setValues(refurbRows);
+    }
+
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+
+  return { ok: true, appended: snRows.length, state: getSidebarState(targetName) };
+}
+
 function onEdit(e) {
+  var eventTimeMs = Date.now();
   if (!e || !e.range) return;
 
   var range = e.range;
   var sheet = range.getSheet();
   var sheetName = sheet.getName();
-  if (RESERVED_SHEET_NAMES.indexOf(sheetName.toUpperCase()) !== -1) return;
+  var upperName = sheetName.toUpperCase();
+  if (upperName === CONFIG_SHEET_NAME) {
+    invalidateSheetMetaCache();
+    return;
+  }
+  if (RESERVED_SHEET_NAMES.indexOf(upperName) !== -1) return;
 
   var startRow = range.getRow();
   var numRows = range.getNumRows();
+  if (startRow === 1) {
+    invalidateSheetMetaCache(sheetName);
+  }
   if (startRow + numRows - 1 < 2) return;
 
   var ss = e.source || SpreadsheetApp.getActiveSpreadsheet();
-  if (!isConfiguredPrintSheet(ss, sheetName)) return;
+  if (!isConfiguredPrintSheetFast(ss, sheetName)) return;
 
-  var lastCol = sheet.getLastColumn();
-  if (lastCol < 1) return;
-
-  var headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
-  var cols = detectSheetColumns(headerRow);
+  var cols = getCachedSheetColumns(sheet);
   if (cols.serial === -1 || (cols.swap === -1 && cols.refurb === -1)) return;
 
   var swapCol1 = cols.swap >= 0 ? cols.swap + 1 : -1;
@@ -233,62 +623,64 @@ function onEdit(e) {
   var touchesRefurb = refurbCol1 >= startCol && refurbCol1 <= endCol;
   if (!touchesSwap && !touchesRefurb) return;
 
-  var displayValues = range.getDisplayValues();
+  var formattedItems = [];
   if (numRows === 1 && numCols === 1) {
-    var singleNew = String(displayValues[0][0] || '').trim();
-    var singleOld = e.oldValue === undefined || e.oldValue === null ? '' : String(e.oldValue).trim();
-    if (!singleNew || singleNew === singleOld) return;
-  }
+    if (e.value === undefined && e.oldValue !== undefined) return;
+    var singleText = '';
+    if (e.value !== undefined) {
+      var rawSingle = String(e.value);
+      singleText = /e\+/i.test(rawSingle) ? String(range.getDisplayValue() || '') : rawSingle;
+    } else {
+      singleText = String(range.getDisplayValue() || '');
+    }
+    var trimmedNew = singleText.trim();
+    var trimmedOld = e.oldValue === undefined || e.oldValue === null ? '' : String(e.oldValue).trim();
+    if (!trimmedNew || trimmedNew === trimmedOld) return;
 
-  var toAppend = [];
-  for (var r = 0; r < numRows; r += 1) {
-    var sheetRow = startRow + r;
-    if (sheetRow < 2) continue;
+    var singleSuffix = startCol === swapCol1 ? 'S' : 'R';
+    var singleLines = trimmedNew.split(/\r?\n/);
+    for (var si = 0; si < singleLines.length; si += 1) {
+      var singleFormatted = formatScannedSerial(singleLines[si], singleSuffix);
+      if (singleFormatted) formattedItems.push(singleFormatted);
+    }
+  } else {
+    var displayValues = range.getDisplayValues();
+    for (var r = 0; r < numRows; r += 1) {
+      var sheetRow = startRow + r;
+      if (sheetRow < 2) continue;
 
-    for (var c = 0; c < numCols; c += 1) {
-      var sheetCol = startCol + c;
-      var suffix = '';
-      if (sheetCol === swapCol1) {
-        suffix = 'S';
-      } else if (sheetCol === refurbCol1) {
-        suffix = 'R';
-      } else {
-        continue;
+      for (var c = 0; c < numCols; c += 1) {
+        var sheetCol = startCol + c;
+        var suffix = '';
+        if (sheetCol === swapCol1) {
+          suffix = 'S';
+        } else if (sheetCol === refurbCol1) {
+          suffix = 'R';
+        } else {
+          continue;
+        }
+
+        var cellText = String(displayValues[r][c] || '').trim();
+        if (!cellText) continue;
+
+        var lines = cellText.split(/\r?\n/);
+        for (var li = 0; li < lines.length; li += 1) {
+          var formatted = formatScannedSerial(lines[li], suffix);
+          if (formatted) formattedItems.push(formatted);
+        }
       }
-
-      var cellText = String(displayValues[r][c] || '').trim();
-      if (!cellText) continue;
-
-      var lines = cellText.split(/\r?\n/);
-      for (var li = 0; li < lines.length; li += 1) {
-        var formatted = formatScannedSerial(lines[li], suffix);
-        if (formatted) toAppend.push([formatted]);
-      }
     }
   }
 
-  if (toAppend.length === 0) return;
+  if (formattedItems.length === 0) return;
 
-  var lock = LockService.getDocumentLock();
-  lock.waitLock(15000);
-  try {
-    var snCol1 = cols.serial + 1;
-    var targetRow = findNextSnRow(sheet, snCol1);
-    var targetRange = sheet.getRange(targetRow, snCol1, toAppend.length, 1);
-    targetRange.setNumberFormat('@');
-    targetRange.setValues(toAppend);
-
-    if (cols.status >= 0) {
-      sheet.getRange(targetRow, cols.status + 1, toAppend.length, 1).clearContent();
-    }
-    if (cols.updatedAt >= 0) {
-      sheet.getRange(targetRow, cols.updatedAt + 1, toAppend.length, 1).clearContent();
-    }
-
-    SpreadsheetApp.flush();
-  } finally {
-    lock.releaseLock();
-  }
+  enqueueAndDrainScans(
+    ss,
+    eventTimeMs,
+    sheetName,
+    formattedItems,
+    numRows === 1 && numCols === 1 ? { col: startCol, row: startRow } : null,
+  );
 }
 
 function analyzeSheet(sheet) {
@@ -544,6 +936,7 @@ function duplicateTabForUser(sourceTabName, newTabName) {
     cfgSheet.getRange(1, 1, 1, 3).setValues([['SHEET_NAME', 'ENABLED', 'NOTES']]);
   }
   cfgSheet.appendRow([cleanName, 'YES', 'Duplicated from ' + sourceSheet.getName()]);
+  invalidateSheetMetaCache(cleanName);
 
   ss.setActiveSheet(copy);
   return getSidebarState(cleanName);
