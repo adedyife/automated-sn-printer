@@ -181,6 +181,9 @@ function isConfiguredPrintSheet(ss, sheetName) {
 function formatScannedSerial(rawVal, suffix) {
   var trimmed = String(rawVal || '').trim();
   if (!trimmed) return '';
+  if (/^U80/i.test(trimmed)) {
+    return trimmed;
+  }
   var re = new RegExp('\\s+' + suffix + '$', 'i');
   var base = trimmed.replace(re, '').trim();
   if (!base) return '';
