@@ -1,8 +1,8 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 
-set "REPO_URL=https://github.com/Pacifire/automated-sn-printer"
-set "ZIP_URL=https://github.com/Pacifire/automated-sn-printer/archive/refs/heads/main.zip"
+set "REPO_URL=https://github.com/adedyife/automated-sn-printer"
+set "ZIP_URL=https://github.com/adedyife/automated-sn-printer/archive/refs/heads/main.zip"
 set "NODE_ZIP_URL=https://nodejs.org/dist/v22.14.0/node-v22.14.0-win-x64.zip"
 set "INSTALL_DIR=%SystemDrive%\Automated-Print"
 
