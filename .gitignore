@@ -1,0 +1,8 @@
+node_modules/
+output/
+.env
+credentials/*.json
+service-account*.json
+*.key.json
+apps-script/SN-PRINTER-WebApp.gs
+todo.md.txt

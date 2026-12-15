@@ -1,0 +1,1032 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SN Print Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #F8FAFC;
+      --card: #FFFFFF;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --ink: #0F172A;
+      --ink-muted: #64748B;
+      --ink-subtle: #94A3B8;
+      --accent: #0F172A;
+      --accent-hover: #1E293B;
+      --emerald: #10B981;
+      --emerald-bg: #ECFDF5;
+      --emerald-ink: #065F46;
+      --amber: #F59E0B;
+      --amber-bg: #FFFBEB;
+      --amber-ink: #92400E;
+      --red: #EF4444;
+      --red-bg: #FEF2F2;
+      --red-ink: #991B1B;
+      --blue: #2563EB;
+      --blue-bg: #EFF6FF;
+      --blue-ink: #1E40AF;
+      --radius: 12px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.06);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 12.5px;
+      line-height: 1.45;
+      padding: 12px;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-bottom: 48px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 2px 2px 4px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #0F172A 0%, #334155 100%);
+      color: #FFFFFF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: var(--shadow-sm);
+      flex-shrink: 0;
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1.2;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-weight: 500;
+    }
+
+    .icon-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      color: var(--ink);
+      border-color: var(--border-strong);
+      background: #F1F5F9;
+    }
+
+    .icon-btn.spinning svg {
+      animation: spin 0.8s linear infinite;
+    }
+
+    /* Card */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 11px 12px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Agent Status Card */
+    .agent-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .status-pill.online {
+      background: var(--emerald-bg);
+      color: var(--emerald-ink);
+    }
+
+    .status-pill.busy {
+      background: var(--amber-bg);
+      color: var(--amber-ink);
+    }
+
+    .status-pill.offline {
+      background: var(--red-bg);
+      color: var(--red-ink);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .status-pill.online .dot::after,
+    .status-pill.busy .dot::after {
+      content: '';
+      position: absolute;
+      inset: -3px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.35;
+      animation: pulse 1.8s ease-out infinite;
+    }
+
+    .heartbeat-age {
+      font-size: 10.5px;
+      color: var(--ink-subtle);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .agent-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .agent-printer {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .agent-host {
+      font-size: 11px;
+      color: var(--ink-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .offline-hint {
+      margin-top: 7px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #F8FAFC;
+      border: 1px dashed var(--border-strong);
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    /* 3-Column KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 8px;
+      text-align: center;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .kpi-val {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      line-height: 1.15;
+    }
+
+    .kpi-val.has-pending {
+      color: var(--blue);
+    }
+
+    .kpi-lbl {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Primary Actions */
+    .cta-btn {
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      padding: 11px 12px;
+      background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      box-shadow: 0 4px 10px rgba(15, 23, 42, 0.16);
+      transition: transform 0.12s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+    }
+
+    .cta-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 14px rgba(15, 23, 42, 0.22);
+    }
+
+    .cta-btn:active:not(:disabled) {
+      transform: translateY(0);
+    }
+
+    .cta-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    .cta-btn.busy-btn {
+      background: linear-gradient(135deg, #B45309 0%, #D97706 100%);
+      box-shadow: 0 4px 10px rgba(217, 119, 6, 0.22);
+    }
+
+    .cta-badge {
+      background: rgba(255, 255, 255, 0.18);
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+    }
+
+    .secondary-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 8px;
+    }
+
+    .sec-btn {
+      border: 1px solid var(--border);
+      background: #FFFFFF;
+      color: var(--ink);
+      border-radius: 8px;
+      padding: 7px 8px;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .sec-btn:hover:not(:disabled) {
+      background: #F8FAFC;
+      border-color: var(--border-strong);
+    }
+
+    .sec-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .sec-btn.danger {
+      color: var(--red-ink);
+      border-color: #FECACA;
+      background: #FEF2F2;
+    }
+
+    .sec-btn.danger:hover:not(:disabled) {
+      background: #FEE2E2;
+    }
+
+    /* Toggle row */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid #F1F5F9;
+    }
+
+    .toggle-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .toggle-sub {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 36px;
+      height: 20px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      inset: 0;
+      background-color: #CBD5E1;
+      transition: 0.2s ease;
+      border-radius: 999px;
+    }
+
+    .slider::before {
+      position: absolute;
+      content: '';
+      height: 16px;
+      width: 16px;
+      left: 2px;
+      bottom: 2px;
+      background-color: #FFFFFF;
+      transition: 0.2s ease;
+      border-radius: 50%;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+    }
+
+    .switch input:checked + .slider {
+      background-color: var(--emerald);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(16px);
+    }
+
+    /* Section headers */
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .section-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+    }
+
+    .section-count {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--ink-muted);
+    }
+
+    /* Queue list */
+    .queue-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 185px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .queue-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: #F8FAFC;
+      border: 1px solid #EEF2F6;
+    }
+
+    .queue-sn {
+      font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .queue-meta {
+      font-size: 10px;
+      color: var(--ink-muted);
+      margin-top: 1px;
+    }
+
+    .qty-pill {
+      flex-shrink: 0;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      background: #E2E8F0;
+      color: var(--ink);
+    }
+
+    .qty-pill.multi {
+      background: var(--blue-bg);
+      color: var(--blue-ink);
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 14px 8px;
+      color: var(--ink-muted);
+    }
+
+    .empty-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--emerald-bg);
+      color: var(--emerald);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 6px;
+    }
+
+    .empty-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .empty-sub {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Recent activity */
+    .activity-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .activity-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 11px;
+    }
+
+    .act-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-top: 5px;
+      flex-shrink: 0;
+    }
+
+    .act-dot.ok { background: var(--emerald); }
+    .act-dot.err { background: var(--red); }
+
+    .act-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .act-msg {
+      color: var(--ink);
+      font-weight: 500;
+    }
+
+    .act-sub {
+      font-size: 10px;
+      color: var(--ink-muted);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 12px;
+      right: 12px;
+      bottom: 12px;
+      background: #0F172A;
+      color: #FFFFFF;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-md);
+      transform: translateY(80px);
+      opacity: 0;
+      transition: all 0.2s ease;
+      z-index: 50;
+      pointer-events: none;
+    }
+
+    .toast.show {
+      transform: translateY(0);
+      opacity: 1;
+    }
+
+    .toast.error {
+      background: #991B1B;
+    }
+
+    @keyframes pulse {
+      0% { transform: scale(0.95); opacity: 0.55; }
+      70% { transform: scale(1.9); opacity: 0; }
+      100% { transform: scale(1.9); opacity: 0; }
+    }
+
+    @keyframes spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="stack">
+    <!-- Header -->
+    <div class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M3 5v14M7 5v14M10 5v14M14 5v14M17 5v14M21 5v14"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">SN Print Studio</div>
+          <div class="brand-sub">Zebra ZT411 · Thermal Transfer</div>
+        </div>
+      </div>
+      <button id="refreshBtn" class="icon-btn" title="Refresh status" onclick="manualRefresh()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+          <polyline points="21 3 21 9 15 9"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Live Agent Card -->
+    <div class="card">
+      <div class="agent-top">
+        <span id="agentPill" class="status-pill offline">
+          <span class="dot"></span>
+          <span id="agentStatusText">Checking...</span>
+        </span>
+        <span id="heartbeatAge" class="heartbeat-age"></span>
+      </div>
+      <div class="agent-meta">
+        <div id="printerName" class="agent-printer">Printer: Waiting for laptop agent</div>
+        <div class="agent-host">
+          <span id="agentHost">Host: —</span>
+          <span id="agentDpi"></span>
+        </div>
+      </div>
+      <div id="offlineHint" class="offline-hint" style="display:none;">
+        Open <strong>SN Printer Agent</strong> on the laptop connected to your Zebra ZT411 to print.
+      </div>
+    </div>
+
+    <!-- KPI Strip -->
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div id="kpiPending" class="kpi-val">0</div>
+        <div class="kpi-lbl">Pending</div>
+      </div>
+      <div class="kpi">
+        <div id="kpiStickers" class="kpi-val">0</div>
+        <div class="kpi-lbl">Stickers</div>
+      </div>
+      <div class="kpi">
+        <div id="kpiHandled" class="kpi-val">0</div>
+        <div class="kpi-lbl">Printed</div>
+      </div>
+    </div>
+
+    <!-- Actions Card -->
+    <div class="card">
+      <button id="printBtn" class="cta-btn" onclick="handleProcessPrint()">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 6 2 18 2 18 9"/>
+          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
+          <rect x="6" y="14" width="12" height="8"/>
+        </svg>
+        <span id="printBtnText">Process &amp; Print Queue</span>
+        <span id="printBtnBadge" class="cta-badge" style="display:none;">0</span>
+      </button>
+
+      <div class="secondary-row">
+        <button id="reprintBtn" class="sec-btn" onclick="handleReprintSelected()">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="1 4 1 10 7 10"/>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>
+          </svg>
+          Reprint Selected
+        </button>
+        <button id="retryErrBtn" class="sec-btn" onclick="handleClearErrors()" disabled>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="8" x2="12" y2="12"/>
+            <line x1="12" y1="16" x2="12.01" y2="16"/>
+          </svg>
+          <span id="retryErrText">Retry Errors</span>
+        </button>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="toggle-title">Auto-Print New Rows</div>
+          <div id="autoPrintSub" class="toggle-sub">Wait for Process &amp; Print click</div>
+        </div>
+        <label class="switch" title="Automatically print pending rows without clicking">
+          <input id="autoPrintToggle" type="checkbox" onchange="handleAutoPrintChange(this.checked)" />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Pending Queue -->
+    <div class="card">
+      <div class="section-head">
+        <span class="section-title">Pending Queue</span>
+        <span id="queueCountLbl" class="section-count">0 rows</span>
+      </div>
+      <div id="queueContainer"></div>
+    </div>
+
+    <!-- Recent Activity -->
+    <div class="card">
+      <div class="section-head">
+        <span class="section-title">Recent Activity</span>
+      </div>
+      <div id="activityContainer"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    var currentState = null;
+    var pollTimer = null;
+    var toastTimer = null;
+
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function relativeTime(iso) {
+      if (!iso) return '';
+      var diffSec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+      if (diffSec < 5) return 'just now';
+      if (diffSec < 60) return diffSec + 's ago';
+      var mins = Math.round(diffSec / 60);
+      if (mins < 60) return mins + 'm ago';
+      var hrs = Math.round(mins / 60);
+      return hrs + 'h ago';
+    }
+
+    function showToast(msg, isError) {
+      var el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast show' + (isError ? ' error' : '');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        el.className = 'toast';
+      }, 3200);
+    }
+
+    function renderState(state) {
+      currentState = state;
+      if (!state || !state.ok) return;
+
+      // Agent card
+      var pill = document.getElementById('agentPill');
+      var statusText = document.getElementById('agentStatusText');
+      var offlineHint = document.getElementById('offlineHint');
+      var heartbeatAge = document.getElementById('heartbeatAge');
+
+      var agentStatus = state.agent && state.agent.status ? state.agent.status : 'idle';
+      var isOnline = Boolean(state.agent && state.agent.online);
+      var isBusy = Boolean(state.triggerRequested) || agentStatus === 'queued' || agentStatus === 'printing';
+
+      if (!isOnline) {
+        pill.className = 'status-pill offline';
+        statusText.textContent = 'Agent Offline';
+        offlineHint.style.display = 'block';
+      } else if (isBusy) {
+        pill.className = 'status-pill busy';
+        statusText.textContent = agentStatus === 'printing' ? 'Printing...' : 'Print Queued';
+        offlineHint.style.display = 'none';
+      } else {
+        pill.className = 'status-pill online';
+        statusText.textContent = 'Ready';
+        offlineHint.style.display = 'none';
+      }
+
+      heartbeatAge.textContent =
+        state.agent && state.agent.lastSeenIso
+          ? 'Seen ' + relativeTime(state.agent.lastSeenIso)
+          : 'Never connected';
+
+      var printerRaw = (state.agent && state.agent.printerTarget) || '';
+      var printerClean = printerRaw.replace(/^win:\/\//, '').replace(/^tcp:\/\//, 'TCP ');
+      document.getElementById('printerName').textContent = printerClean
+        ? printerClean
+        : 'Printer: Not yet reported';
+      document.getElementById('agentHost').textContent =
+        'Laptop: ' + ((state.agent && state.agent.hostname) || '—');
+      document.getElementById('agentDpi').textContent =
+        state.agent && state.agent.dpi ? state.agent.dpi + ' DPI' : '';
+
+      // KPIs
+      var kpiPending = document.getElementById('kpiPending');
+      kpiPending.textContent = state.counts.pendingRows;
+      kpiPending.className = 'kpi-val' + (state.counts.pendingRows > 0 ? ' has-pending' : '');
+
+      var kpiStickers = document.getElementById('kpiStickers');
+      kpiStickers.textContent = state.counts.pendingStickers;
+      kpiStickers.className = 'kpi-val' + (state.counts.pendingStickers > 0 ? ' has-pending' : '');
+
+      document.getElementById('kpiHandled').textContent = state.counts.handledRows;
+
+      // Primary button
+      var printBtn = document.getElementById('printBtn');
+      var printBtnText = document.getElementById('printBtnText');
+      var printBtnBadge = document.getElementById('printBtnBadge');
+
+      if (isBusy) {
+        printBtn.disabled = false;
+        printBtn.className = 'cta-btn busy-btn';
+        printBtnText.textContent =
+          agentStatus === 'printing' ? 'Printing on ZT411...' : 'Waiting for Laptop Agent...';
+        printBtnBadge.style.display = 'none';
+      } else {
+        printBtn.className = 'cta-btn';
+        printBtn.disabled = state.counts.pendingRows === 0;
+        printBtnText.textContent =
+          state.counts.pendingRows === 0 ? 'Queue Clear' : 'Process & Print Queue';
+        if (state.counts.pendingStickers > 0) {
+          printBtnBadge.style.display = 'inline-block';
+          printBtnBadge.textContent =
+            state.counts.pendingStickers +
+            (state.counts.pendingStickers === 1 ? ' sticker' : ' stickers');
+        } else {
+          printBtnBadge.style.display = 'none';
+        }
+      }
+
+      // Error button
+      var retryBtn = document.getElementById('retryErrBtn');
+      var retryText = document.getElementById('retryErrText');
+      if (state.counts.errorRows > 0) {
+        retryBtn.disabled = false;
+        retryBtn.className = 'sec-btn danger';
+        retryText.textContent = 'Retry Errors (' + state.counts.errorRows + ')';
+      } else {
+        retryBtn.disabled = true;
+        retryBtn.className = 'sec-btn';
+        retryText.textContent = 'No Errors';
+      }
+
+      // Auto-print toggle
+      var toggle = document.getElementById('autoPrintToggle');
+      toggle.checked = Boolean(state.autoPrint);
+      document.getElementById('autoPrintSub').textContent = state.autoPrint
+        ? 'Prints new rows automatically'
+        : 'Wait for Process & Print click';
+
+      // Pending Queue list
+      document.getElementById('queueCountLbl').textContent =
+        state.counts.pendingRows + (state.counts.pendingRows === 1 ? ' row' : ' rows');
+
+      var qContainer = document.getElementById('queueContainer');
+      if (!state.pendingItems || state.pendingItems.length === 0) {
+        qContainer.innerHTML =
+          '<div class="empty-state">' +
+            '<div class="empty-icon">' +
+              '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">' +
+                '<polyline points="20 6 9 17 4 12"/>' +
+              '</svg>' +
+            '</div>' +
+            '<div class="empty-title">All rows processed</div>' +
+            '<div class="empty-sub">Add a serial row or select rows to reprint.</div>' +
+          '</div>';
+      } else {
+        var html = '<div class="queue-list">';
+        for (var i = 0; i < state.pendingItems.length; i++) {
+          var item = state.pendingItems[i];
+          var qtyClass = item.copies > 1 ? 'qty-pill multi' : 'qty-pill';
+          html +=
+            '<div class="queue-item">' +
+              '<div style="min-width:0;">' +
+                '<div class="queue-sn">' + escapeHtml(item.sn) + '</div>' +
+                '<div class="queue-meta">Row ' + item.rowNumber + ' · ' + escapeHtml(item.width) + ' × ' + escapeHtml(item.height) + ' in</div>' +
+              '</div>' +
+              '<span class="' + qtyClass + '">×' + item.copies + '</span>' +
+            '</div>';
+        }
+        html += '</div>';
+        qContainer.innerHTML = html;
+      }
+
+      // Recent activity
+      var actContainer = document.getElementById('activityContainer');
+      if (!state.recentBatches || state.recentBatches.length === 0) {
+        actContainer.innerHTML =
+          '<div class="empty-sub" style="padding:4px 0;">No print runs recorded yet.</div>';
+      } else {
+        var actHtml = '<div class="activity-list">';
+        for (var j = 0; j < state.recentBatches.length; j++) {
+          var b = state.recentBatches[j];
+          var isErr = b.status === 'error' || (b.failed && b.failed > 0 && !b.succeeded);
+          actHtml +=
+            '<div class="activity-item">' +
+              '<span class="act-dot ' + (isErr ? 'err' : 'ok') + '"></span>' +
+              '<div class="act-main">' +
+                '<div class="act-msg">' + escapeHtml(b.summary || b.message || 'Batch completed') + '</div>' +
+                '<div class="act-sub">' +
+                  escapeHtml(b.hostname || 'Laptop') + ' · ' + relativeTime(b.timestamp) +
+                '</div>' +
+              '</div>' +
+            '</div>';
+        }
+        actHtml += '</div>';
+        actContainer.innerHTML = actHtml;
+      }
+
+      scheduleNextPoll(isBusy ? 2500 : 8000);
+    }
+
+    function scheduleNextPoll(delayMs) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(function () {
+        fetchState(false);
+      }, delayMs);
+    }
+
+    function fetchState(spinIcon) {
+      var btn = document.getElementById('refreshBtn');
+      if (spinIcon) btn.classList.add('spinning');
+      google.script.run
+        .withSuccessHandler(function (state) {
+          btn.classList.remove('spinning');
+          renderState(state);
+        })
+        .withFailureHandler(function (err) {
+          btn.classList.remove('spinning');
+          showToast(err && err.message ? err.message : 'Failed to load state', true);
+          scheduleNextPoll(8000);
+        })
+        .getSidebarState();
+    }
+
+    function manualRefresh() {
+      fetchState(true);
+    }
+
+    function handleProcessPrint() {
+      if (currentState && (currentState.triggerRequested || (currentState.agent && currentState.agent.status === 'printing'))) {
+        google.script.run
+          .withSuccessHandler(function (state) {
+            renderState(state);
+            showToast('Print trigger cancelled');
+          })
+          .withFailureHandler(function (err) {
+            showToast(err.message || 'Could not cancel trigger', true);
+          })
+          .cancelPendingTrigger();
+        return;
+      }
+
+      if (currentState && currentState.agent && !currentState.agent.online) {
+        showToast('Queued! Start SN Printer Agent on your laptop to print.', false);
+      } else {
+        showToast('Print job queued for Zebra ZT411...');
+      }
+
+      google.script.run
+        .withSuccessHandler(function (state) {
+          renderState(state);
+        })
+        .withFailureHandler(function (err) {
+          showToast(err.message || 'Failed to trigger print', true);
+        })
+        .requestPrintNow();
+    }
+
+    function handleReprintSelected() {
+      google.script.run
+        .withSuccessHandler(function (res) {
+          renderState(res.state);
+          if (res.requeued > 0) {
+            showToast('Queued ' + res.requeued + ' selected row(s) for reprint');
+          } else {
+            showToast('Select data row(s) in Sheet1 first', true);
+          }
+        })
+        .withFailureHandler(function (err) {
+          showToast(err.message || 'Failed to reprint selection', true);
+        })
+        .reprintSelectedRows();
+    }
+
+    function handleClearErrors() {
+      google.script.run
+        .withSuccessHandler(function (res) {
+          renderState(res.state);
+          showToast('Reset ' + res.cleared + ' error row(s) back to Pending');
+        })
+        .withFailureHandler(function (err) {
+          showToast(err.message || 'Failed to clear errors', true);
+        })
+        .clearErrorRows();
+    }
+
+    function handleAutoPrintChange(enabled) {
+      google.script.run
+        .withSuccessHandler(function (state) {
+          renderState(state);
+          showToast(enabled ? 'Auto-Print enabled' : 'Manual trigger mode enabled');
+        })
+        .withFailureHandler(function (err) {
+          showToast(err.message || 'Failed to update setting', true);
+        })
+        .setAutoPrintMode(enabled);
+    }
+
+    fetchState(true);
+  </script>
+</body>
+</html>

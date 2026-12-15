@@ -1,0 +1,21 @@
+{
+  "name": "automated-barcode-pipeline",
+  "version": "1.0.0",
+  "description": "Automated serial number barcode pipeline reading from Google Sheets or CSV to generate Zebra ZT411CN ZPL, PNG, and PDF labels.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "run": "node src/cli.js run",
+    "watch": "node src/cli.js watch",
+    "demo": "node src/cli.js run --csv sample-data/sample-serials.csv --no-write-status --no-printer --force",
+    "printers": "node src/cli.js list-printers",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "bwip-js": "^4.5.1",
+    "pdfkit": "^0.15.0",
+    "pngjs": "^7.0.0"
+  }
+}
