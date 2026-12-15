@@ -98,6 +98,8 @@ function normalizeHeaderName(cell) {
 function detectSheetColumns(headerRow) {
   var aliases = {
     serial: ['serial', 'serialnumber', 'serialno', 'sn', 'barcode', 'terminalserial'],
+    swap: ['swap', 'swapsn', 'swapserial'],
+    refurb: ['refurb', 'refurbsn', 'refurbserial', 'refurbished'],
     width: ['width', 'wiidth', 'widthin', 'widthinches', 'labelwidth'],
     height: ['height', 'heightin', 'heightinches', 'labelheight'],
     copies: [
@@ -115,7 +117,7 @@ function detectSheetColumns(headerRow) {
     updatedAt: ['updatedat', 'processedat', 'printedat', 'timestamp'],
   };
 
-  var cols = { serial: -1, width: -1, height: -1, copies: -1, status: -1, updatedAt: -1 };
+  var cols = { serial: -1, swap: -1, refurb: -1, width: -1, height: -1, copies: -1, status: -1, updatedAt: -1 };
   for (var c = 0; c < headerRow.length; c += 1) {
     var norm = normalizeHeaderName(headerRow[c]);
     if (!norm) continue;
@@ -163,6 +165,127 @@ function getConfigMap(ss) {
   }
 
   return { hasConfigSheet: true, map: map };
+}
+
+function isConfiguredPrintSheet(ss, sheetName) {
+  if (!sheetName) return false;
+  if (RESERVED_SHEET_NAMES.indexOf(sheetName.toUpperCase()) !== -1) return false;
+  var cfg = getConfigMap(ss);
+  if (cfg.hasConfigSheet) {
+    var entry = cfg.map[sheetName.toLowerCase()];
+    return Boolean(entry && entry.enabled);
+  }
+  return true;
+}
+
+function formatScannedSerial(rawVal, suffix) {
+  var trimmed = String(rawVal || '').trim();
+  if (!trimmed) return '';
+  var re = new RegExp('\\s+' + suffix + '$', 'i');
+  var base = trimmed.replace(re, '').trim();
+  if (!base) return '';
+  return base + '  ' + suffix;
+}
+
+function findNextSnRow(sheet, snCol1Based) {
+  var lastRow = Math.max(sheet.getLastRow(), 2);
+  var vals = sheet.getRange(2, snCol1Based, lastRow - 1, 1).getDisplayValues();
+  for (var i = vals.length - 1; i >= 0; i -= 1) {
+    if (String(vals[i][0] || '').trim() !== '') {
+      return i + 2 + 1;
+    }
+  }
+  return 2;
+}
+
+function onEdit(e) {
+  if (!e || !e.range) return;
+
+  var range = e.range;
+  var sheet = range.getSheet();
+  var sheetName = sheet.getName();
+  if (RESERVED_SHEET_NAMES.indexOf(sheetName.toUpperCase()) !== -1) return;
+
+  var startRow = range.getRow();
+  var numRows = range.getNumRows();
+  if (startRow + numRows - 1 < 2) return;
+
+  var ss = e.source || SpreadsheetApp.getActiveSpreadsheet();
+  if (!isConfiguredPrintSheet(ss, sheetName)) return;
+
+  var lastCol = sheet.getLastColumn();
+  if (lastCol < 1) return;
+
+  var headerRow = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  var cols = detectSheetColumns(headerRow);
+  if (cols.serial === -1 || (cols.swap === -1 && cols.refurb === -1)) return;
+
+  var swapCol1 = cols.swap >= 0 ? cols.swap + 1 : -1;
+  var refurbCol1 = cols.refurb >= 0 ? cols.refurb + 1 : -1;
+  var startCol = range.getColumn();
+  var numCols = range.getNumColumns();
+  var endCol = startCol + numCols - 1;
+
+  var touchesSwap = swapCol1 >= startCol && swapCol1 <= endCol;
+  var touchesRefurb = refurbCol1 >= startCol && refurbCol1 <= endCol;
+  if (!touchesSwap && !touchesRefurb) return;
+
+  var displayValues = range.getDisplayValues();
+  if (numRows === 1 && numCols === 1) {
+    var singleNew = String(displayValues[0][0] || '').trim();
+    var singleOld = e.oldValue === undefined || e.oldValue === null ? '' : String(e.oldValue).trim();
+    if (!singleNew || singleNew === singleOld) return;
+  }
+
+  var toAppend = [];
+  for (var r = 0; r < numRows; r += 1) {
+    var sheetRow = startRow + r;
+    if (sheetRow < 2) continue;
+
+    for (var c = 0; c < numCols; c += 1) {
+      var sheetCol = startCol + c;
+      var suffix = '';
+      if (sheetCol === swapCol1) {
+        suffix = 'S';
+      } else if (sheetCol === refurbCol1) {
+        suffix = 'R';
+      } else {
+        continue;
+      }
+
+      var cellText = String(displayValues[r][c] || '').trim();
+      if (!cellText) continue;
+
+      var lines = cellText.split(/\r?\n/);
+      for (var li = 0; li < lines.length; li += 1) {
+        var formatted = formatScannedSerial(lines[li], suffix);
+        if (formatted) toAppend.push([formatted]);
+      }
+    }
+  }
+
+  if (toAppend.length === 0) return;
+
+  var lock = LockService.getDocumentLock();
+  lock.waitLock(15000);
+  try {
+    var snCol1 = cols.serial + 1;
+    var targetRow = findNextSnRow(sheet, snCol1);
+    var targetRange = sheet.getRange(targetRow, snCol1, toAppend.length, 1);
+    targetRange.setNumberFormat('@');
+    targetRange.setValues(toAppend);
+
+    if (cols.status >= 0) {
+      sheet.getRange(targetRow, cols.status + 1, toAppend.length, 1).clearContent();
+    }
+    if (cols.updatedAt >= 0) {
+      sheet.getRange(targetRow, cols.updatedAt + 1, toAppend.length, 1).clearContent();
+    }
+
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function analyzeSheet(sheet) {
@@ -402,7 +525,14 @@ function duplicateTabForUser(sourceTabName, newTabName) {
   var copy = sourceSheet.copyTo(ss).setName(cleanName);
 
   if (copy.getLastRow() > 1 && copy.getLastColumn() > 0) {
-    copy.getRange(2, 1, copy.getLastRow() - 1, copy.getLastColumn()).clearContent();
+    var copyLastCol = copy.getLastColumn();
+    var row2Formulas = copy.getRange(2, 1, 1, copyLastCol).getFormulas()[0];
+    copy.getRange(2, 1, copy.getLastRow() - 1, copyLastCol).clearContent();
+    for (var fc = 0; fc < row2Formulas.length; fc += 1) {
+      if (row2Formulas[fc]) {
+        copy.getRange(2, fc + 1).setFormula(row2Formulas[fc]);
+      }
+    }
   }
 
   var cfgSheet = ss.getSheetByName(CONFIG_SHEET_NAME);

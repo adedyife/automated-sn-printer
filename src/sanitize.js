@@ -27,8 +27,8 @@ export function sanitizeSerial(raw) {
     return { ok: false, error: 'Serial number contains forbidden ZPL control characters (^ or ~)' };
   }
 
-  if (/\s{2,}/.test(trimmed)) {
-    return { ok: false, error: 'Serial number contains multiple consecutive spaces' };
+  if (/\s{3,}/.test(trimmed)) {
+    return { ok: false, error: 'Serial number contains 3 or more consecutive spaces' };
   }
 
   if (!SERIAL_REGEX.test(trimmed)) {

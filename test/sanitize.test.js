@@ -12,6 +12,14 @@ test('accepts valid serial numbers including reference format', () => {
     ok: true,
     value: '83250829431679 S',
   });
+  assert.deepEqual(sanitizeSerial('  83250829431679  S  '), {
+    ok: true,
+    value: '83250829431679  S',
+  });
+  assert.deepEqual(sanitizeSerial('83250829431679  R'), {
+    ok: true,
+    value: '83250829431679  R',
+  });
   assert.deepEqual(sanitizeSerial('POS-12345'), {
     ok: true,
     value: 'POS-12345',
@@ -25,7 +33,7 @@ test('rejects ZPL injection, control chars, and invalid symbols', () => {
   assert.equal(sanitizeSerial('12345\n67890').ok, false);
   assert.equal(sanitizeSerial('user@example.com').ok, false);
   assert.equal(sanitizeSerial('A').ok, false);
-  assert.equal(sanitizeSerial('83250  123').ok, false);
+  assert.equal(sanitizeSerial('83250   123').ok, false);
 });
 
 test('parses inches and explicit unit suffixes cleanly', () => {
@@ -56,4 +64,5 @@ test('enforces dimension bounds and copies bounds', () => {
 
 test('creates safe filenames', () => {
   assert.equal(safeFilename('83250829431679 S'), '83250829431679_S');
+  assert.equal(safeFilename('83250829431679  S'), '83250829431679_S');
 });
