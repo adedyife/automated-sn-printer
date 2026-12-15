@@ -1,14 +1,17 @@
-// Template Google Apps Script Web App + Sidebar controller for Google Sheets
+// Template Google Apps Script Web App + Multi-Tab Sidebar controller for Google Sheets
 // 1. Copy into Extensions -> Apps Script -> Code.gs and set API_TOKEN
 // 2. Add HTML file named "Sidebar" from apps-script/Sidebar.html
 // 3. Deploy -> New deployment -> Web app (Execute as: Me | Who has access: Anyone)
 
 const API_TOKEN = 'CHANGE_ME_TOKEN';
 
+const CONFIG_SHEET_NAME = 'PRINT_SHEETS';
+const RESERVED_SHEET_NAMES = ['PRINT_SHEETS', 'CONFIG'];
 const PROP_TRIGGER = 'SN_PRINT_TRIGGER';
 const PROP_HEARTBEAT = 'SN_AGENT_HEARTBEAT';
 const PROP_AGENT_STATE = 'SN_AGENT_STATE';
 const PROP_AUTO_PRINT = 'SN_AUTO_PRINT';
+const PROP_AUTO_PRINT_TAB = 'SN_AUTO_PRINT_TAB';
 const PROP_RECENT = 'SN_RECENT_BATCHES';
 
 function onOpen() {
@@ -16,7 +19,8 @@ function onOpen() {
     .createMenu('SN Printer')
     .addItem('Open Print Studio', 'showSidebar')
     .addSeparator()
-    .addItem('Process & Print Queue', 'triggerPrintFromMenu')
+    .addItem('Process & Print Active Sheet', 'triggerPrintFromMenu')
+    .addItem('Create New Operator Tab...', 'promptDuplicateTab')
     .addToUi();
 }
 
@@ -28,12 +32,28 @@ function showSidebar() {
 }
 
 function triggerPrintFromMenu() {
-  var state = requestPrintNow();
+  var activeName = SpreadsheetApp.getActiveSheet().getName();
+  var state = requestPrintNow(activeName);
   var msg =
     state.counts.pendingRows > 0
-      ? 'Queued ' + state.counts.pendingRows + ' serial(s) (' + state.counts.pendingStickers + ' stickers) for Zebra ZT411.'
-      : 'No pending rows found in Sheet1.';
+      ? 'Queued "' + state.selectedTab + '": ' + state.counts.pendingRows + ' serial(s) (' + state.counts.pendingStickers + ' stickers).'
+      : 'Queued "' + state.selectedTab + '" (no pending rows found).';
   SpreadsheetApp.getActiveSpreadsheet().toast(msg, 'SN Print Studio', 4);
+}
+
+function promptDuplicateTab() {
+  var ui = SpreadsheetApp.getUi();
+  var activeName = SpreadsheetApp.getActiveSheet().getName();
+  var resp = ui.prompt(
+    'Create Operator Tab',
+    'Enter a name for the new tab (duplicates "' + activeName + '" headers & formatting):',
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (resp.getSelectedButton() !== ui.Button.OK) return;
+  var name = String(resp.getResponseText() || '').trim();
+  if (!name) return;
+  duplicateTabForUser(activeName, name);
+  SpreadsheetApp.getActiveSpreadsheet().toast('Created tab "' + name + '" and added it to PRINT_SHEETS.', 'SN Print Studio', 4);
 }
 
 function readJsonProp(key, fallback) {
@@ -48,6 +68,24 @@ function readJsonProp(key, fallback) {
 
 function writeJsonProp(key, value) {
   PropertiesService.getScriptProperties().setProperty(key, JSON.stringify(value));
+}
+
+function readTriggerQueue() {
+  var raw = readJsonProp(PROP_TRIGGER, { queue: [] });
+  if (Array.isArray(raw.queue)) {
+    return raw.queue.filter(function (x) { return Boolean(x); });
+  }
+  if (raw && raw.requested) {
+    return [raw.tab || 'Sheet1'];
+  }
+  return [];
+}
+
+function writeTriggerQueue(queue) {
+  writeJsonProp(PROP_TRIGGER, {
+    queue: queue,
+    requestedAt: queue.length > 0 ? new Date().toISOString() : '',
+  });
 }
 
 function normalizeHeaderName(cell) {
@@ -95,6 +133,126 @@ function isRowActionable(statusText) {
   return s === '' || s === 'pending' || s === 'queued' || s === 'new' || s === 'no' || s === 'false';
 }
 
+function getConfigMap(ss) {
+  var cfgSheet = ss.getSheetByName(CONFIG_SHEET_NAME);
+  if (!cfgSheet) return { hasConfigSheet: false, map: {} };
+
+  var values = cfgSheet.getDataRange().getDisplayValues();
+  var map = {};
+  if (values.length > 1) {
+    var nameCol = 0;
+    var enabledCol = 1;
+    var header = values[0];
+    for (var c = 0; c < header.length; c += 1) {
+      var norm = normalizeHeaderName(header[c]);
+      if (norm === 'sheetname' || norm === 'sheet' || norm === 'tab') nameCol = c;
+      if (norm === 'enabled' || norm === 'active') enabledCol = c;
+    }
+
+    for (var r = 1; r < values.length; r += 1) {
+      var tabName = String(values[r][nameCol] || '').trim();
+      if (!tabName) continue;
+      var enabledRaw = String(values[r][enabledCol] || '').trim().toLowerCase();
+      var enabled =
+        enabledRaw !== 'no' &&
+        enabledRaw !== 'false' &&
+        enabledRaw !== 'disabled' &&
+        enabledRaw !== '0';
+      map[tabName.toLowerCase()] = { name: tabName, enabled: enabled };
+    }
+  }
+
+  return { hasConfigSheet: true, map: map };
+}
+
+function analyzeSheet(sheet) {
+  var values = sheet.getDataRange().getDisplayValues();
+  if (values.length === 0) return { valid: false };
+
+  var cols = detectSheetColumns(values[0]);
+  if (cols.serial === -1 || cols.width === -1 || cols.height === -1) {
+    return { valid: false };
+  }
+
+  var pendingItems = [];
+  var pendingStickers = 0;
+  var handledRows = 0;
+  var errorRows = 0;
+
+  for (var r = 1; r < values.length; r += 1) {
+    var row = values[r];
+    var sn = String(row[cols.serial] || '').trim();
+    var w = String(row[cols.width] || '').trim();
+    var h = String(row[cols.height] || '').trim();
+    if (!sn && !w && !h) continue;
+
+    var statusVal = cols.status >= 0 ? String(row[cols.status] || '').trim() : '';
+    var rawQty = cols.copies >= 0 ? String(row[cols.copies] || '').trim() : '';
+    var parsedQty = parseInt(rawQty, 10);
+    var copies = !isNaN(parsedQty) && parsedQty >= 1 ? parsedQty : 1;
+
+    if (isRowActionable(statusVal)) {
+      pendingStickers += copies;
+      pendingItems.push({
+        rowNumber: r + 1,
+        sn: sn || '(missing SN)',
+        width: w || '?',
+        height: h || '?',
+        copies: copies,
+      });
+    } else if (statusVal.toLowerCase().indexOf('error') === 0) {
+      errorRows += 1;
+    } else {
+      handledRows += 1;
+    }
+  }
+
+  return {
+    valid: true,
+    pendingItems: pendingItems,
+    pendingStickers: pendingStickers,
+    handledRows: handledRows,
+    errorRows: errorRows,
+  };
+}
+
+function getConfigurableSheets(ss) {
+  var cfg = getConfigMap(ss);
+  var allSheets = ss.getSheets();
+  var printable = [];
+
+  for (var i = 0; i < allSheets.length; i += 1) {
+    var sheet = allSheets[i];
+    var name = sheet.getName();
+    if (RESERVED_SHEET_NAMES.indexOf(name.toUpperCase()) !== -1) continue;
+
+    var cfgEntry = cfg.map[name.toLowerCase()];
+    if (cfgEntry && !cfgEntry.enabled) continue;
+
+    var stats = analyzeSheet(sheet);
+    if (!stats.valid) continue;
+
+    printable.push({
+      name: name,
+      pendingRows: stats.pendingItems.length,
+      pendingStickers: stats.pendingStickers,
+      handledRows: stats.handledRows,
+      errorRows: stats.errorRows,
+      inConfig: Boolean(cfgEntry),
+      pendingItems: stats.pendingItems,
+    });
+  }
+
+  return printable;
+}
+
+function resolveTabChoice(printableSheets, preferredName, activeName) {
+  var names = printableSheets.map(function (s) { return s.name; });
+  if (preferredName && names.indexOf(preferredName) !== -1) return preferredName;
+  if (activeName && names.indexOf(activeName) !== -1) return activeName;
+  return names.length > 0 ? names[0] : '';
+}
+
 function getTargetSheet(tabName) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (tabName) {
@@ -104,50 +262,32 @@ function getTargetSheet(tabName) {
   return ss.getSheets()[0];
 }
 
-function getSidebarState() {
-  var sheet = getTargetSheet('Sheet1');
-  var values = sheet.getDataRange().getDisplayValues();
+function getSidebarState(selectedTabName) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var printable = getConfigurableSheets(ss);
+  var activeName = ss.getActiveSheet().getName();
+  var selectedTab = resolveTabChoice(printable, selectedTabName, activeName);
 
-  var pendingItems = [];
-  var pendingStickers = 0;
-  var handledRows = 0;
-  var errorRows = 0;
-
-  if (values.length > 1) {
-    var cols = detectSheetColumns(values[0]);
-    for (var r = 1; r < values.length; r += 1) {
-      var row = values[r];
-      var sn = cols.serial >= 0 ? String(row[cols.serial] || '').trim() : '';
-      var w = cols.width >= 0 ? String(row[cols.width] || '').trim() : '';
-      var h = cols.height >= 0 ? String(row[cols.height] || '').trim() : '';
-      if (!sn && !w && !h) continue;
-
-      var statusVal = cols.status >= 0 ? String(row[cols.status] || '').trim() : '';
-      var rawQty = cols.copies >= 0 ? String(row[cols.copies] || '').trim() : '';
-      var parsedQty = parseInt(rawQty, 10);
-      var copies = !isNaN(parsedQty) && parsedQty >= 1 ? parsedQty : 1;
-
-      if (isRowActionable(statusVal)) {
-        pendingStickers += copies;
-        pendingItems.push({
-          rowNumber: r + 1,
-          sn: sn || '(missing SN)',
-          width: w || '?',
-          height: h || '?',
-          copies: copies,
-        });
-      } else if (statusVal.toLowerCase().indexOf('error') === 0) {
-        errorRows += 1;
-      } else {
-        handledRows += 1;
-      }
-    }
+  var selectedInfo = null;
+  var summaries = [];
+  for (var i = 0; i < printable.length; i += 1) {
+    var s = printable[i];
+    if (s.name === selectedTab) selectedInfo = s;
+    summaries.push({
+      name: s.name,
+      pendingRows: s.pendingRows,
+      pendingStickers: s.pendingStickers,
+      handledRows: s.handledRows,
+      errorRows: s.errorRows,
+      inConfig: s.inConfig,
+    });
   }
 
   var heartbeat = readJsonProp(PROP_HEARTBEAT, {});
   var agentState = readJsonProp(PROP_AGENT_STATE, { status: 'idle', message: '' });
-  var trigger = readJsonProp(PROP_TRIGGER, { requested: false });
+  var queue = readTriggerQueue();
   var autoPrint = PropertiesService.getScriptProperties().getProperty(PROP_AUTO_PRINT) === 'true';
+  var autoPrintTab = PropertiesService.getScriptProperties().getProperty(PROP_AUTO_PRINT_TAB) || '';
   var recentBatches = readJsonProp(PROP_RECENT, []);
 
   var online = false;
@@ -158,8 +298,12 @@ function getSidebarState() {
 
   return {
     ok: true,
-    triggerRequested: Boolean(trigger.requested),
+    selectedTab: selectedTab,
+    sheets: summaries,
+    queuedTabs: queue,
+    triggerRequested: queue.length > 0,
     autoPrint: autoPrint,
+    autoPrintTab: autoPrintTab,
     agent: {
       online: online,
       status: agentState.status || 'idle',
@@ -169,57 +313,133 @@ function getSidebarState() {
       dpi: heartbeat.dpi || '',
       lastSeenIso: heartbeat.lastSeenIso || '',
     },
-    counts: {
-      pendingRows: pendingItems.length,
-      pendingStickers: pendingStickers,
-      handledRows: handledRows,
-      errorRows: errorRows,
-    },
-    pendingItems: pendingItems,
+    counts: selectedInfo
+      ? {
+          pendingRows: selectedInfo.pendingRows,
+          pendingStickers: selectedInfo.pendingStickers,
+          handledRows: selectedInfo.handledRows,
+          errorRows: selectedInfo.errorRows,
+        }
+      : { pendingRows: 0, pendingStickers: 0, handledRows: 0, errorRows: 0 },
+    pendingItems: selectedInfo ? selectedInfo.pendingItems : [],
     recentBatches: recentBatches,
   };
 }
 
-function requestPrintNow() {
+function requestPrintNow(tabName) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
+  var chosen = '';
   try {
-    writeJsonProp(PROP_TRIGGER, { requested: true, requestedAt: new Date().toISOString() });
-    writeJsonProp(PROP_AGENT_STATE, { status: 'queued', message: 'Print requested from Sheet' });
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var printable = getConfigurableSheets(ss);
+    chosen = resolveTabChoice(printable, tabName, ss.getActiveSheet().getName());
+    if (!chosen) {
+      throw new Error('No printable sheet tab found. Ensure headers include SN, WIDTH, and HEIGHT.');
+    }
+
+    var queue = readTriggerQueue();
+    if (queue.indexOf(chosen) === -1) {
+      queue.push(chosen);
+    }
+    writeTriggerQueue(queue);
+    writeJsonProp(PROP_AGENT_STATE, {
+      status: 'queued',
+      message: 'Queued "' + chosen + '" for printing',
+    });
   } finally {
     lock.releaseLock();
   }
-  return getSidebarState();
+  return getSidebarState(chosen);
 }
 
-function cancelPendingTrigger() {
+function cancelPendingTrigger(tabName) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    writeJsonProp(PROP_TRIGGER, { requested: false });
-    writeJsonProp(PROP_AGENT_STATE, { status: 'idle', message: 'Trigger cancelled' });
+    var queue = readTriggerQueue();
+    if (tabName) {
+      queue = queue.filter(function (item) { return item !== tabName; });
+    } else {
+      queue = [];
+    }
+    writeTriggerQueue(queue);
+    writeJsonProp(PROP_AGENT_STATE, {
+      status: queue.length > 0 ? 'queued' : 'idle',
+      message: queue.length > 0 ? 'Queued: ' + queue.join(', ') : 'Trigger cancelled',
+    });
   } finally {
     lock.releaseLock();
   }
-  return getSidebarState();
+  return getSidebarState(tabName);
 }
 
-function setAutoPrintMode(enabled) {
-  PropertiesService.getScriptProperties().setProperty(PROP_AUTO_PRINT, enabled ? 'true' : 'false');
-  return getSidebarState();
+function setAutoPrintMode(enabled, tabName) {
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty(PROP_AUTO_PRINT, enabled ? 'true' : 'false');
+  if (tabName) {
+    props.setProperty(PROP_AUTO_PRINT_TAB, tabName);
+  }
+  return getSidebarState(tabName);
 }
 
-function reprintSelectedRows() {
-  var sheet = getTargetSheet('Sheet1');
-  var rangeList = sheet.getActiveRangeList();
+function duplicateTabForUser(sourceTabName, newTabName) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var cleanName = String(newTabName || '').trim();
+  if (!cleanName) {
+    throw new Error('Please enter a name for the new tab.');
+  }
+  if (RESERVED_SHEET_NAMES.indexOf(cleanName.toUpperCase()) !== -1) {
+    throw new Error('"' + cleanName + '" is a reserved configuration tab name.');
+  }
+  if (ss.getSheetByName(cleanName)) {
+    throw new Error('A sheet named "' + cleanName + '" already exists.');
+  }
+
+  var printable = getConfigurableSheets(ss);
+  var baseName = resolveTabChoice(printable, sourceTabName, ss.getActiveSheet().getName());
+  var sourceSheet = getTargetSheet(baseName);
+  var copy = sourceSheet.copyTo(ss).setName(cleanName);
+
+  if (copy.getLastRow() > 1 && copy.getLastColumn() > 0) {
+    copy.getRange(2, 1, copy.getLastRow() - 1, copy.getLastColumn()).clearContent();
+  }
+
+  var cfgSheet = ss.getSheetByName(CONFIG_SHEET_NAME);
+  if (!cfgSheet) {
+    cfgSheet = ss.insertSheet(CONFIG_SHEET_NAME);
+    cfgSheet.getRange(1, 1, 1, 3).setValues([['SHEET_NAME', 'ENABLED', 'NOTES']]);
+  }
+  cfgSheet.appendRow([cleanName, 'YES', 'Duplicated from ' + sourceSheet.getName()]);
+
+  ss.setActiveSheet(copy);
+  return getSidebarState(cleanName);
+}
+
+function reprintSelectedRows(tabName) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var activeSheet = ss.getActiveSheet();
+  var targetName = tabName || activeSheet.getName();
+
+  if (activeSheet.getName() !== targetName) {
+    var targetSheet = ss.getSheetByName(targetName);
+    if (targetSheet) ss.setActiveSheet(targetSheet);
+    return {
+      requeued: 0,
+      switchedSheet: true,
+      state: getSidebarState(targetName),
+    };
+  }
+
+  var rangeList = activeSheet.getActiveRangeList();
   if (!rangeList) {
-    return { requeued: 0, state: getSidebarState() };
+    return { requeued: 0, state: getSidebarState(targetName) };
   }
 
-  var headerRow = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getDisplayValues()[0];
+  var headerRow = activeSheet.getRange(1, 1, 1, activeSheet.getLastColumn()).getDisplayValues()[0];
   var cols = detectSheetColumns(headerRow);
   if (cols.status === -1) {
-    return { requeued: 0, state: getSidebarState() };
+    return { requeued: 0, state: getSidebarState(targetName) };
   }
 
   var rowsToClear = {};
@@ -235,21 +455,21 @@ function reprintSelectedRows() {
   var count = 0;
   for (var rowKey in rowsToClear) {
     var rowNum = Number(rowKey);
-    var snVal = cols.serial >= 0 ? String(sheet.getRange(rowNum, cols.serial + 1).getValue() || '').trim() : '';
+    var snVal = cols.serial >= 0 ? String(activeSheet.getRange(rowNum, cols.serial + 1).getValue() || '').trim() : '';
     if (!snVal) continue;
-    sheet.getRange(rowNum, cols.status + 1).setValue('');
+    activeSheet.getRange(rowNum, cols.status + 1).setValue('');
     count += 1;
   }
 
   if (count > 0) {
-    requestPrintNow();
+    requestPrintNow(targetName);
   }
 
-  return { requeued: count, state: getSidebarState() };
+  return { requeued: count, state: getSidebarState(targetName) };
 }
 
-function clearErrorRows() {
-  var sheet = getTargetSheet('Sheet1');
+function clearErrorRows(tabName) {
+  var sheet = getTargetSheet(tabName);
   var values = sheet.getDataRange().getDisplayValues();
   var cleared = 0;
 
@@ -266,7 +486,7 @@ function clearErrorRows() {
     }
   }
 
-  return { cleared: cleared, state: getSidebarState() };
+  return { cleared: cleared, state: getSidebarState(sheet.getName()) };
 }
 
 function appendRecentBatch(entry) {
@@ -290,7 +510,7 @@ function doGet(e) {
     }
 
     var action = params.action || 'read';
-    var sheet = getTargetSheet(params.tab || 'Sheet1');
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
 
     if (action === 'poll') {
       var nowIso = new Date().toISOString();
@@ -301,20 +521,46 @@ function doGet(e) {
         lastSeenIso: nowIso,
       });
 
-      var trigger = readJsonProp(PROP_TRIGGER, { requested: false });
+      var queue = readTriggerQueue();
       var autoPrint = PropertiesService.getScriptProperties().getProperty(PROP_AUTO_PRINT) === 'true';
-      var triggerRequested = Boolean(trigger.requested);
-      var shouldProcess = triggerRequested || autoPrint;
+      var autoPrintTab = PropertiesService.getScriptProperties().getProperty(PROP_AUTO_PRINT_TAB) || '';
+      var triggerRequested = queue.length > 0;
+      var targetTab = '';
+
+      if (triggerRequested) {
+        targetTab = queue[0];
+      } else if (autoPrint) {
+        var printable = getConfigurableSheets(ss);
+        for (var i = 0; i < printable.length; i += 1) {
+          if (printable[i].name === autoPrintTab && printable[i].pendingRows > 0) {
+            targetTab = printable[i].name;
+            break;
+          }
+        }
+        if (!targetTab) {
+          for (var j = 0; j < printable.length; j += 1) {
+            if (printable[j].pendingRows > 0) {
+              targetTab = printable[j].name;
+              break;
+            }
+          }
+        }
+      }
+
+      var shouldProcess = Boolean(targetTab);
+      var targetSheet = shouldProcess ? ss.getSheetByName(targetTab) : null;
 
       return jsonResponse({
         ok: true,
-        shouldProcess: shouldProcess,
+        shouldProcess: Boolean(targetSheet),
+        targetTab: targetTab,
         triggerRequested: triggerRequested,
         autoPrint: autoPrint,
-        values: shouldProcess ? sheet.getDataRange().getDisplayValues() : null,
+        values: targetSheet ? targetSheet.getDataRange().getDisplayValues() : null,
       });
     }
 
+    var sheet = getTargetSheet(params.tab || 'Sheet1');
     var values = sheet.getDataRange().getDisplayValues();
     return jsonResponse({ ok: true, values: values });
   } catch (err) {
@@ -333,12 +579,18 @@ function doPost(e) {
     }
 
     var action = body.action || 'update';
+    var targetTab = body.tab || 'Sheet1';
+
     if (action === 'agent-status') {
+      var queue = readTriggerQueue();
       if (body.clearTrigger) {
-        writeJsonProp(PROP_TRIGGER, { requested: false });
+        queue = body.tab
+          ? queue.filter(function (item) { return item !== body.tab; })
+          : [];
+        writeTriggerQueue(queue);
       }
       writeJsonProp(PROP_AGENT_STATE, {
-        status: body.status || 'idle',
+        status: body.status === 'idle' && queue.length > 0 ? 'queued' : (body.status || 'idle'),
         message: body.message || '',
         updatedAt: new Date().toISOString(),
       });
@@ -348,7 +600,7 @@ function doPost(e) {
       return jsonResponse({ ok: true });
     }
 
-    var sheet = getTargetSheet(body.tab || 'Sheet1');
+    var sheet = getTargetSheet(targetTab);
     var updates = Array.isArray(body.updates) ? body.updates : [];
     var statusCol = typeof body.statusCol === 'number' ? body.statusCol : -1;
     var updatedAtCol = typeof body.updatedAtCol === 'number' ? body.updatedAtCol : -1;
@@ -370,9 +622,10 @@ function doPost(e) {
     }
 
     if (body.batchSummary) {
-      writeJsonProp(PROP_TRIGGER, { requested: false });
+      var remaining = readTriggerQueue().filter(function (item) { return item !== targetTab; });
+      writeTriggerQueue(remaining);
       writeJsonProp(PROP_AGENT_STATE, {
-        status: 'idle',
+        status: remaining.length > 0 ? 'queued' : 'idle',
         message: body.batchSummary.summary || 'Ready',
         updatedAt: new Date().toISOString(),
       });

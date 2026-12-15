@@ -35,9 +35,11 @@ Download and double-click **`install-automated-print.bat`** from the repository:
 
 1. Double-click **`SN Printer Agent`** on your Desktop (or run `.\start-printer-agent.cmd` from the install folder).
 2. In your Google Sheet, open **SN Printer → Open Print Studio** to launch the sidebar:
-   - Shows live **Agent Online / Offline** status, connected printer & DPI, pending serials, and total sticker count (sum of `NUMBER OF COPIES` / `QUANTITY`).
-   - Click **`Process & Print Queue`** to trigger printing immediately from any laptop running the agent.
+   - **Multi-Sheet / Multi-User Support**: Choose which sheet tab to print from using the **Target Sheet** dropdown (or click **`+ New Tab`** to duplicate an existing tab cleanly with all headers & formatting for a teammate and automatically register it in `PRINT_SHEETS`).
+   - **Live Telemetry**: Shows **Agent Online / Offline**, connected printer & DPI, pending serials, and total sticker count (sum of `NUMBER OF COPIES` / `QUANTITY`) for the selected sheet.
+   - Click **`Print "<SheetName>"`** to process & print that tab immediately from the connected laptop.
    - Use **`Reprint Selected`** to clear `HANDLED` on highlighted rows and reprint them, or toggle **`Auto-Print New Rows`** for hands-free printing.
+   - Use the **`PRINT_SHEETS`** tab (`SHEET_NAME`, `ENABLED`, `NOTES`) to disable (`NO`) any tab you want hidden from the sidebar selector. Any duplicated tab with valid `SN`, `WIDTH`, and `HEIGHT` columns is automatically detected even if not yet listed in `PRINT_SHEETS`. (Your `Config` model-size lookup tab is automatically ignored by the print selector.)
 
 ### Manual CLI Launchers (PowerShell / CMD)
 ```powershell

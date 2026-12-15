@@ -95,7 +95,7 @@ test('AppsScriptSheetSource reads rows, strips PII, follows 302 POST redirects, 
   }
 });
 
-test('AppsScriptSheetSource supports Sidebar agent poll, heartbeat, and status reporting', async () => {
+test('AppsScriptSheetSource supports multi-tab Sidebar agent poll, heartbeat, and tab-scoped status reporting', async () => {
   const token = 'agent-token';
   const calls = [];
   let triggerActive = true;
@@ -115,6 +115,7 @@ test('AppsScriptSheetSource supports Sidebar agent poll, heartbeat, and status r
         JSON.stringify({
           ok: true,
           shouldProcess: triggerActive,
+          targetTab: triggerActive ? 'Tunde' : '',
           triggerRequested: triggerActive,
           autoPrint: false,
           values: triggerActive
@@ -165,24 +166,30 @@ test('AppsScriptSheetSource supports Sidebar agent poll, heartbeat, and status r
     });
 
     assert.equal(poll.shouldProcess, true);
+    assert.equal(poll.targetTab, 'Tunde');
     assert.equal(poll.triggerRequested, true);
     assert.equal(calls[0].hostname, 'OPS-LAPTOP-01');
     assert.equal(calls[0].dpi, '600');
 
     await source.reportAgentStatus({
       status: 'printing',
-      message: 'Processing queue...',
+      message: 'Processing "Tunde"...',
+      tab: 'Tunde',
     });
     assert.equal(calls[1].type, 'agent-status');
     assert.equal(calls[1].body.status, 'printing');
+    assert.equal(calls[1].body.tab, 'Tunde');
 
     const { cols } = source.parseGrid(poll.values);
     await source.updateStatuses(
       [{ rowNumber: 2, status: 'Printed', updatedAt: '2026-12-15T13:45:00Z' }],
       cols,
-      { summary: 'Printed 1 serial(s), 2 sticker(s)', totalStickers: 2 },
+      { sheetTab: 'Tunde', summary: 'Printed 1 serial(s), 2 sticker(s)', totalStickers: 2 },
+      'Tunde',
     );
 
+    assert.equal(calls[2].body.tab, 'Tunde');
+    assert.equal(calls[2].body.batchSummary.sheetTab, 'Tunde');
     assert.equal(calls[2].body.batchSummary.totalStickers, 2);
 
     const secondPoll = await source.pollAgent({ hostname: 'OPS-LAPTOP-01', dpi: 600 });

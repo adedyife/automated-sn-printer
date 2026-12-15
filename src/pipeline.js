@@ -273,10 +273,12 @@ export async function runOnce(config, logger = console, runtimeOpts = {}) {
     });
   }
 
+  const activeTab = runtimeOpts.targetTab || config.sheetTab;
   const totalStickers = validItems.reduce((sum, item) => sum + item.copies, 0);
   const batchSummary = {
     timestamp: nowIso,
     batchId,
+    sheetTab: activeTab,
     hostname: os.hostname(),
     succeeded: validItems.length,
     failed: failedCount,
@@ -289,7 +291,7 @@ export async function runOnce(config, logger = console, runtimeOpts = {}) {
   };
 
   if (!config.dryRun && config.writeStatus && statusUpdates.length > 0) {
-    await source.updateStatuses(statusUpdates, cols, batchSummary);
+    await source.updateStatuses(statusUpdates, cols, batchSummary, activeTab);
   }
 
   if (!config.dryRun && auditEntries.length > 0) {
@@ -351,23 +353,27 @@ export async function runAgent(config, logger = console) {
 
       if (!poll.shouldProcess) return;
 
+      const targetTab = poll.targetTab || config.sheetTab;
       const reason = poll.triggerRequested ? 'Sidebar button triggered' : 'Auto-Print enabled';
-      logger.log(`[agent] ${reason} — checking pending rows...`);
+      logger.log(`[agent] ${reason} for "${targetTab}" — checking pending rows...`);
       await source.reportAgentStatus({
         status: 'printing',
-        message: 'Processing queue...',
+        message: `Processing "${targetTab}"...`,
+        tab: targetTab,
       });
 
       const result = await runOnce(config, logger, {
         source,
+        targetTab,
         preloadedGrid: poll.values,
       });
 
       if (result.processed === 0) {
         await source.reportAgentStatus({
           status: 'idle',
-          message: 'Queue is clear',
+          message: `"${targetTab}" queue is clear`,
           clearTrigger: true,
+          tab: targetTab,
         });
       }
     } catch (err) {
@@ -377,9 +383,11 @@ export async function runAgent(config, logger = console) {
           status: 'error',
           message: err.message,
           clearTrigger: true,
+          tab: config.sheetTab,
           lastBatch: {
             timestamp: new Date().toISOString(),
-            hostname,
+            sheetTab: config.sheetTab,
+            hostname: os.hostname(),
             status: 'error',
             summary: `Error: ${err.message}`,
           },

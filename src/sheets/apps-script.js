@@ -71,16 +71,18 @@ export class AppsScriptSheetSource {
 
     return {
       shouldProcess: Boolean(json.shouldProcess),
+      targetTab: json.targetTab || this.sheetTab,
       triggerRequested: Boolean(json.triggerRequested),
       autoPrint: Boolean(json.autoPrint),
       values: json.values || null,
     };
   }
 
-  async reportAgentStatus({ status = 'idle', message = '', lastBatch = null, clearTrigger = false } = {}) {
+  async reportAgentStatus({ status = 'idle', message = '', lastBatch = null, clearTrigger = false, tab = '' } = {}) {
     const payload = {
       action: 'agent-status',
       token: this.token,
+      tab: tab || this.sheetTab,
       status,
       message,
       clearTrigger,
@@ -107,13 +109,13 @@ export class AppsScriptSheetSource {
     }
   }
 
-  async updateStatuses(updates, cols, batchSummary = null) {
+  async updateStatuses(updates, cols, batchSummary = null, tabOverride = null) {
     if (!updates || updates.length === 0) return;
 
     const payload = {
       action: 'update',
       token: this.token,
-      tab: this.sheetTab,
+      tab: tabOverride || this.sheetTab,
       statusCol: cols.status,
       updatedAtCol: cols.updatedAt,
       headerCount: this.headerCount,
