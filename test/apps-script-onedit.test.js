@@ -470,3 +470,13 @@ test('appendRapidScans writes 50 interleaved SWAP/REFURB/U80 scans in exact orde
   // Strictly 3 setValues calls total: SN, SWAP, REFURB
   assert.equal(env.stats.setValuesCalls, 3);
 });
+
+test('formatScannedSerial / onEdit replaces existing trailing S or R suffix instead of doubling it', () => {
+  const env = createMockEnv({ nowStart: 9000 });
+  env.onEdit(makeCellEvent(env.ss, 'HENRY', 2, 4, '83260306401567  S'));
+  env.onEdit(makeCellEvent(env.ss, 'HENRY', 3, 3, '83260306401568 R'));
+
+  const henry = env.ss.getSheetByName('HENRY');
+  assert.equal(henry._grid[1][1], '83260306401567  R');
+  assert.equal(henry._grid[2][1], '83260306401568  S');
+});

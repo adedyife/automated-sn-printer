@@ -94,11 +94,47 @@ if not exist "%NODE_EXE%" (
 )
 
 :node_ready
+for %%D in ("%NODE_EXE%") do set "NODE_DIR=%%~dpD"
+if "%NODE_DIR:~-1%"=="\" set "NODE_DIR=%NODE_DIR:~0,-1%"
+set "PATH=%NODE_DIR%;%PATH%"
+set "NPM_CMD=%NODE_DIR%\npm.cmd"
+set "NPM_CLI=%NODE_DIR%\node_modules\npm\bin\npm-cli.js"
+
 echo [4/5] Installing npm dependencies...
 pushd "%INSTALL_DIR%"
-call "%NPM_CMD%" install --omit=dev
+if exist "%NPM_CLI%" (
+  "%NODE_EXE%" "%NPM_CLI%" install --omit=dev --no-audit --no-fund
+) else (
+  call "%NPM_CMD%" install --omit=dev --no-audit --no-fund
+)
+if errorlevel 1 (
+  echo [WARN] First npm install attempt failed. Retrying...
+  if exist "%NPM_CLI%" (
+    "%NODE_EXE%" "%NPM_CLI%" install --omit=dev --no-audit --no-fund
+  ) else (
+    call "%NPM_CMD%" install --omit=dev --no-audit --no-fund
+  )
+)
 if errorlevel 1 (
   echo [ERROR] npm install failed.
+  popd
+  pause
+  exit /b 1
+)
+if not exist "%INSTALL_DIR%\node_modules\pdfkit\package.json" (
+  echo [ERROR] pdfkit package missing after npm install.
+  popd
+  pause
+  exit /b 1
+)
+if not exist "%INSTALL_DIR%\node_modules\bwip-js\package.json" (
+  echo [ERROR] bwip-js package missing after npm install.
+  popd
+  pause
+  exit /b 1
+)
+if not exist "%INSTALL_DIR%\node_modules\pngjs\package.json" (
+  echo [ERROR] pngjs package missing after npm install.
   popd
   pause
   exit /b 1
@@ -123,6 +159,21 @@ if not exist "%INSTALL_DIR%\.env" (
   )
 ) else (
   echo [5/5] Existing .env preserved.
+)
+
+if not exist "%INSTALL_DIR%\.env" (
+  echo [ERROR] .env file is missing in "%INSTALL_DIR%".
+  popd
+  pause
+  exit /b 1
+)
+
+"%NODE_EXE%" "%INSTALL_DIR%\src\cli.js" --help >nul
+if errorlevel 1 (
+  echo [ERROR] CLI smoke check failed after installation.
+  popd
+  pause
+  exit /b 1
 )
 
 :: Create Desktop shortcut for SN Printer Agent

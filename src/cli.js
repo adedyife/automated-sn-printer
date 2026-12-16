@@ -3,6 +3,7 @@ import path from 'node:path';
 import { parseCliArgs, resolveConfig } from './config.js';
 import { runAgent, runOnce, watchPipeline } from './pipeline.js';
 import {
+  clearWindowsPrinterQueue,
   listWindowsPrinters,
   parsePrinterTarget,
   printZpl,
@@ -30,6 +31,7 @@ Usage:
                                              Generate a single test label immediately
   node src/cli.js init-csv [path]            Create a template CSV matching the Sheet columns
   node src/cli.js list-printers              List installed Windows printers
+  node src/cli.js clear-queue                Clear stuck jobs from configured Windows printer
   node src/cli.js printer-info --printer tcp://<ip>:9100
                                              Query Zebra printer ~HI / ~HS status
 
@@ -220,6 +222,15 @@ async function main() {
           );
         }
       }
+      break;
+    }
+    case 'clear-queue': {
+      const target = parsePrinterTarget(config.printerTarget);
+      if (target.type !== 'win') {
+        throw new Error('clear-queue requires a win://<PrinterName> printer target');
+      }
+      const res = await clearWindowsPrinterQueue(target.printerName);
+      console.log(`Cleared ${res.cleared} print job(s) from "${target.printerName}".`);
       break;
     }
     case 'printer-info': {

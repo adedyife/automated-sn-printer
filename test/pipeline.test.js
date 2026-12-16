@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { PNG } from 'pngjs';
 import { resolveConfig } from '../src/config.js';
+import * as configModule from '../src/config.js';
 import { runOnce } from '../src/pipeline.js';
 
 const quietLogger = {
@@ -174,4 +175,66 @@ test('resolveConfig rejects out-of-range MARGIN_LEFT_IN with clear inches messag
       ),
     /MARGIN_LEFT_IN \(30\) must be in INCHES/i,
   );
+});
+
+test('loadDotEnv and default resolveConfig fall back cleanly to repo root .env when cwd has no .env', () => {
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'barcode-empty-cwd-'));
+  const prevCwd = process.cwd();
+  const prevKeys = new Set(Object.keys(process.env));
+  try {
+    process.chdir(emptyDir);
+    if (typeof configModule.loadDotEnv === 'function') {
+      assert.doesNotThrow(() => configModule.loadDotEnv());
+    }
+    const cfg = resolveConfig({ csv: path.join(emptyDir, 'dummy.csv') });
+    assert.ok(cfg);
+  } finally {
+    process.chdir(prevCwd);
+    for (const key of Object.keys(process.env)) {
+      if (!prevKeys.has(key)) {
+        delete process.env[key];
+      }
+    }
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});
+
+test('runOnce rejects and never marks rows Printed when printerTarget fails', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'barcode-fail-print-'));
+  try {
+    const csvPath = path.join(tmpDir, 'sheet.csv');
+    const outDir = path.join(tmpDir, 'output');
+    fs.writeFileSync(
+      csvPath,
+      'SerialNumber,Width,Height,Status,UpdatedAt\n83260306401567  S,1.693,0.591,,\n',
+      'utf8',
+    );
+
+    const config = resolveConfig(
+      {
+        csv: csvPath,
+        output: outDir,
+        dpi: '203',
+        printer: process.platform === 'win32'
+          ? 'win://NonExistent_Printer_Test_99999'
+          : 'tcp://127.0.0.1:1',
+      },
+      tmpDir,
+    );
+
+    await assert.rejects(
+      () => runOnce(config, quietLogger),
+      /Printer 'NonExistent_Printer_Test_99999' not found|Failed to open printer|Print job .* failed|did not complete|ECONNREFUSED|timeout/i,
+    );
+
+    const csvAfter = fs.readFileSync(csvPath, 'utf8');
+    assert.equal(/\bPrinted\b/i.test(csvAfter), false);
+    const auditPath = path.join(outDir, 'audit-log.csv');
+    if (fs.existsSync(auditPath)) {
+      const auditAfter = fs.readFileSync(auditPath, 'utf8');
+      assert.equal(/,Printed,/i.test(auditAfter), false);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

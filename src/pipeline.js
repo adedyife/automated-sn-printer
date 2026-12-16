@@ -344,6 +344,7 @@ export async function runAgent(config, logger = console) {
   const tick = async () => {
     if (running || stopped) return;
     running = true;
+    let targetTab = config.sheetTab;
     try {
       const poll = await source.pollAgent({
         hostname,
@@ -353,7 +354,7 @@ export async function runAgent(config, logger = console) {
 
       if (!poll.shouldProcess) return;
 
-      const targetTab = poll.targetTab || config.sheetTab;
+      targetTab = poll.targetTab || config.sheetTab;
       const reason = poll.triggerRequested ? 'Sidebar button triggered' : 'Auto-Print enabled';
       logger.log(`[agent] ${reason} for "${targetTab}" — checking pending rows...`);
       await source.reportAgentStatus({
@@ -383,10 +384,10 @@ export async function runAgent(config, logger = console) {
           status: 'error',
           message: err.message,
           clearTrigger: true,
-          tab: config.sheetTab,
+          tab: targetTab,
           lastBatch: {
             timestamp: new Date().toISOString(),
-            sheetTab: config.sheetTab,
+            sheetTab: targetTab,
             hostname: os.hostname(),
             status: 'error',
             summary: `Error: ${err.message}`,

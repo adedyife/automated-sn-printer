@@ -243,7 +243,7 @@ function formatScannedSerial(rawVal, suffix) {
   if (/^U80/i.test(trimmed)) {
     return trimmed;
   }
-  var re = new RegExp('\\s+' + suffix + '$', 'i');
+  var re = /\s+[SR]$/i;
   var base = trimmed.replace(re, '').trim();
   if (!base) return '';
   return base + '  ' + suffix;

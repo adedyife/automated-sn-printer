@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * Extract a Google Spreadsheet ID from either a raw ID or a full sheets URL.
@@ -14,11 +17,17 @@ export function extractSpreadsheetId(input) {
 
 /**
  * Load simple KEY=VALUE pairs from a .env file without mutating existing process.env keys.
+ * When envPath is omitted, checks process.cwd() first and falls back to the repository root.
  */
-export function loadDotEnv(envPath = path.resolve(process.cwd(), '.env')) {
-  if (!fs.existsSync(envPath)) return {};
+export function loadDotEnv(envPath) {
+  let targetPath = envPath;
+  if (!targetPath) {
+    const cwdEnv = path.resolve(process.cwd(), '.env');
+    targetPath = fs.existsSync(cwdEnv) ? cwdEnv : path.join(PROJECT_ROOT, '.env');
+  }
+  if (!fs.existsSync(targetPath)) return {};
   const loaded = {};
-  const text = fs.readFileSync(envPath, 'utf8');
+  const text = fs.readFileSync(targetPath, 'utf8');
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
@@ -120,8 +129,16 @@ function parsePaperDimension(raw, fallback) {
 /**
  * Build runtime configuration from .env, environment variables, and CLI flags.
  */
-export function resolveConfig(flags = {}, cwd = process.cwd()) {
-  loadDotEnv(path.resolve(cwd, '.env'));
+export function resolveConfig(flags = {}, cwd) {
+  let effectiveCwd = cwd;
+  if (cwd) {
+    loadDotEnv(path.resolve(cwd, '.env'));
+  } else {
+    loadDotEnv();
+    effectiveCwd = fs.existsSync(path.resolve(process.cwd(), '.env'))
+      ? process.cwd()
+      : PROJECT_ROOT;
+  }
 
   const sheetRaw = flags.sheet ?? process.env.GOOGLE_SHEET_ID ?? '';
   const zplDpi = parseNumberSetting(flags.dpi ?? process.env.ZPL_DPI, 203);
@@ -197,11 +214,11 @@ export function resolveConfig(flags = {}, cwd = process.cwd()) {
   );
 
   const outputDirRaw = flags.output ?? process.env.OUTPUT_DIR ?? './output';
-  const outputDir = path.resolve(cwd, outputDirRaw);
+  const outputDir = path.resolve(effectiveCwd, outputDirRaw);
 
-  const csvPath = flags.csv ? path.resolve(cwd, flags.csv) : '';
+  const csvPath = flags.csv ? path.resolve(effectiveCwd, flags.csv) : '';
   const serviceAccountRaw = flags['service-account'] ?? process.env.GOOGLE_SERVICE_ACCOUNT_FILE ?? '';
-  const serviceAccountFile = serviceAccountRaw ? path.resolve(cwd, serviceAccountRaw) : '';
+  const serviceAccountFile = serviceAccountRaw ? path.resolve(effectiveCwd, serviceAccountRaw) : '';
   const appsScriptUrl = String(flags['apps-script-url'] ?? process.env.GOOGLE_APPS_SCRIPT_URL ?? '').trim();
   const appsScriptToken = String(
     flags['apps-script-token'] ?? process.env.GOOGLE_APPS_SCRIPT_TOKEN ?? '',
@@ -212,7 +229,7 @@ export function resolveConfig(flags = {}, cwd = process.cwd()) {
     : (flags.source ?? process.env.SHEET_SOURCE ?? 'auto').toLowerCase();
 
   return {
-    cwd,
+    cwd: effectiveCwd,
     source,
     sheetId: extractSpreadsheetId(sheetRaw),
     sheetTab: flags.tab ?? process.env.GOOGLE_SHEET_TAB ?? 'Sheet1',
