@@ -70,8 +70,8 @@ export function formatPowerShellError(stderr, fallbackMessage = 'Windows PowerSh
   return cleanFallback || 'Windows PowerShell command failed';
 }
 
-async function runPowerShell(psScript) {
-  const fullScript = `$ProgressPreference = 'SilentlyContinue'\n${psScript}`;
+export async function runPowerShell(psScript) {
+  const fullScript = `$ProgressPreference = 'SilentlyContinue'\n${psScript}\nexit 0`;
   try {
     return await execFileAsync('powershell.exe', [
       '-NoProfile',
@@ -405,7 +405,7 @@ $deadline = (Get-Date).AddSeconds(${pollTimeoutSec})
 $pollTick = 0
 
 while ($true) {
-  $job = Get-PrintJob -PrinterName '${escapedPrinter}' -ID $jobId -ErrorAction SilentlyContinue
+  $job = Get-PrintJob -PrinterName '${escapedPrinter}' -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq $jobId } | Select-Object -First 1
   if (-not $job) {
     break
   }
@@ -441,10 +441,16 @@ while ($true) {
   $pollTick++
   Start-Sleep -Milliseconds 400
 }
+Write-Output "PRINT_CONFIRMED:$jobId"
 `.trim();
 
   try {
-    await runPowerShell(psScript);
+    const { stdout } = await runPowerShell(psScript);
+    if (!/PRINT_CONFIRMED:\d+/.test(stdout || '')) {
+      throw new Error(
+        `Print job on '${printerName}' did not return completion confirmation. Rows were NOT marked Printed.`,
+      );
+    }
   } finally {
     if (fs.existsSync(tempFile)) {
       fs.unlinkSync(tempFile);

@@ -7,7 +7,7 @@ import { PNG } from 'pngjs';
 import { resolveConfig } from '../src/config.js';
 import * as configModule from '../src/config.js';
 import { runOnce } from '../src/pipeline.js';
-import { formatPowerShellError } from '../src/printer.js';
+import { formatPowerShellError, runPowerShell } from '../src/printer.js';
 
 const quietLogger = {
   log: () => {},
@@ -268,3 +268,21 @@ test('formatPowerShellError extracts clean message from CLIXML stderr without pr
   assert.equal(formatted, "Printer 'ZDesigner ZT411-600dpi ZPL' on USB001 is unresponsive.");
   assert.equal(/CLIXML|<Obj|At line:|-EncodedCommand/i.test(formatted), false);
 });
+
+test(
+  'runPowerShell exits 0 even after SilentlyContinue sets $? = $false before script completion',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const script = `
+$ErrorActionPreference = 'Stop'
+while ($true) {
+  $missing = Get-Item 'C:\\__nonexistent_path_99999__' -ErrorAction SilentlyContinue
+  if (-not $missing) { break }
+}
+Write-Output 'PRINT_CONFIRMED:42'
+`.trim();
+
+    const { stdout } = await runPowerShell(script);
+    assert.match(stdout, /PRINT_CONFIRMED:42/);
+  },
+);
