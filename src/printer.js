@@ -12,6 +12,79 @@ function encodePsCommand(script) {
 }
 
 /**
+ * Extract clean human-readable error text from PowerShell CLIXML or plain stderr,
+ * stripping progress XML records, -EncodedCommand Base64 lines, and stack noise.
+ */
+export function formatPowerShellError(stderr, fallbackMessage = 'Windows PowerShell command failed') {
+  const rawStderr = String(stderr || '');
+  let extracted = '';
+
+  if (rawStderr.includes('#< CLIXML') || rawStderr.includes('<Objs ')) {
+    const errorMatches = [];
+    const errorTagRe = /<S\s+S="Error">([\s\S]*?)<\/S>/gi;
+    let match;
+    while ((match = errorTagRe.exec(rawStderr)) !== null) {
+      errorMatches.push(match[1]);
+    }
+    if (errorMatches.length > 0) {
+      extracted = errorMatches.join('');
+    }
+  }
+
+  if (!extracted) {
+    extracted = rawStderr
+      .replace(/#< CLIXML[\s\S]*?<\/Objs>/gi, ' ')
+      .replace(/#< CLIXML/gi, ' ');
+  }
+
+  extracted = extracted
+    .replace(/_x000D__x000A_/gi, '\n')
+    .replace(/_x000A_/gi, '\n')
+    .replace(/_x000D_/gi, '\n')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+
+  extracted = extracted
+    .replace(/\r?\nAt line:\d+[\s\S]*/i, '')
+    .replace(/\r?\n\s*\+\s*(?:CategoryInfo|FullyQualifiedErrorId)[\s\S]*/i, '')
+    .replace(/^At line:\d+.*$/gim, '');
+
+  const cleaned = extracted
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned) {
+    return cleaned;
+  }
+
+  const cleanFallback = String(fallbackMessage || '')
+    .replace(/Command failed:\s*powershell(?:\.exe)?[\s\S]*?(?=\r?\n|$)/i, '')
+    .trim();
+  return cleanFallback || 'Windows PowerShell command failed';
+}
+
+async function runPowerShell(psScript) {
+  const fullScript = `$ProgressPreference = 'SilentlyContinue'\n${psScript}`;
+  try {
+    return await execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      encodePsCommand(fullScript),
+    ]);
+  } catch (err) {
+    throw new Error(formatPowerShellError(err.stderr, err.message), { cause: err });
+  }
+}
+
+/**
  * Parse PRINTER_TARGET strings:
  *   tcp://192.168.1.50:9100 (port defaults to 9100)
  *   win://ZDesigner ZT411-203dpi ZPL
@@ -131,12 +204,7 @@ if (-not $printers) {
 $printers | ConvertTo-Json -Compress
 `.trim();
 
-  const { stdout } = await execFileAsync('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-EncodedCommand',
-    encodePsCommand(psScript),
-  ]);
+  const { stdout } = await runPowerShell(psScript);
 
   const raw = stdout.trim();
   if (!raw) return [];
@@ -163,6 +231,10 @@ if (-not $printer) {
 if ($printer.WorkOffline -eq $true) {
   throw "Printer '${escapedPrinter}' is set to Work Offline in Windows."
 }
+$wmiPrinter = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${escapedPrinter}' } | Select-Object -First 1
+if ($wmiPrinter -and $wmiPrinter.WorkOffline -eq $true) {
+  throw "Printer '${escapedPrinter}' is Offline in Windows (WorkOffline=True). Check USB cable and printer power, then retry."
+}
 $statusText = [string]$printer.PrinterStatus
 if ($statusText -match 'Offline|Error|Paused|PaperOut|NoToner|DoorOpen|PaperJam') {
   throw "Printer '${escapedPrinter}' status is $statusText. Check printer screen/power/ribbon and retry."
@@ -182,7 +254,9 @@ if ($portName -like 'USB*') {
   }
 }
 $stuck = @(Get-PrintJob -PrinterName '${escapedPrinter}' -ErrorAction SilentlyContinue | Where-Object {
-  [string]$_.JobStatus -match 'Error|Retained|Blocked|Offline' -or ([string]$_.JobStatus -match 'Printing' -and $_.Size -gt 0 -and $_.PagesPrinted -eq 0)
+  [string]$_.JobStatus -match 'Error|Offline|Blocked|PaperOut|UserIntervention' -or (
+    [string]$_.JobStatus -match 'Printing|Retained' -and $_.SubmittedTime -and ((Get-Date) - $_.SubmittedTime).TotalSeconds -ge 120
+  )
 })
 if ($stuck.Count -gt 0) {
   $ids = ($stuck | ForEach-Object { "$($_.Id) ($($_.JobStatus))" }) -join ', '
@@ -190,12 +264,7 @@ if ($stuck.Count -gt 0) {
 }
 `.trim();
 
-  await execFileAsync('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-EncodedCommand',
-    encodePsCommand(psScript),
-  ]);
+  await runPowerShell(psScript);
 }
 
 /**
@@ -217,12 +286,7 @@ if ($count -gt 0) {
 [PSCustomObject]@{ cleared = $count } | ConvertTo-Json -Compress
 `.trim();
 
-  const { stdout } = await execFileAsync('powershell.exe', [
-    '-NoProfile',
-    '-NonInteractive',
-    '-EncodedCommand',
-    encodePsCommand(psScript),
-  ]);
+  const { stdout } = await runPowerShell(psScript);
   const parsed = JSON.parse(stdout.trim() || '{"cleared":0}');
   return { cleared: Number(parsed.cleared) || 0 };
 }
@@ -243,7 +307,11 @@ export async function sendToWindowsPrinter(zpl, printerName) {
 
   const escapedPrinter = printerName.replace(/'/g, "''");
   const escapedPath = tempFile.replace(/'/g, "''");
-  const pollTimeoutSec = Math.min(90, Math.max(20, Math.ceil(Buffer.byteLength(zpl, 'utf8') / 8192)));
+  const labelCount = (zpl.match(/\^XA/g) || []).length || 1;
+  const pollTimeoutSec = Math.min(
+    300,
+    Math.max(45, labelCount * 3 + Math.ceil(Buffer.byteLength(zpl, 'utf8') / 8192)),
+  );
 
   const psScript = `
 $ErrorActionPreference = 'Stop'
@@ -334,7 +402,7 @@ $jobId = [RawZplPrinter]::SendFile('${escapedPrinter}', '${escapedPath}')
 $printerObj = Get-Printer -Name '${escapedPrinter}' -ErrorAction SilentlyContinue
 $portName = if ($printerObj) { [string]$printerObj.PortName } else { '' }
 $deadline = (Get-Date).AddSeconds(${pollTimeoutSec})
-$retainedSince = $null
+$pollTick = 0
 
 while ($true) {
   $job = Get-PrintJob -PrinterName '${escapedPrinter}' -ID $jobId -ErrorAction SilentlyContinue
@@ -352,22 +420,16 @@ while ($true) {
     throw "Print job $jobId on '${escapedPrinter}' failed in Windows Spooler ($jStatus). Rows were NOT marked Printed."
   }
 
-  if ($jStatus -match 'Retained' -and $job.PagesPrinted -eq 0) {
-    if (-not $retainedSince) {
-      $retainedSince = Get-Date
-    } elseif (((Get-Date) - $retainedSince).TotalSeconds -ge 4) {
-      Remove-PrintJob -PrinterName '${escapedPrinter}' -ID $jobId -ErrorAction SilentlyContinue
-      throw "Print job $jobId on '${escapedPrinter}' stalled in Retained state with 0 pages printed ($jStatus). Rows were NOT marked Printed."
-    }
-  } else {
-    $retainedSince = $null
-  }
-
-  if ($portName -like 'USB*') {
+  if ($portName -like 'USB*' -and ($pollTick % 5 -eq 0)) {
     $port = Get-PrinterPort -Name $portName -ErrorAction SilentlyContinue
     if ($port -and [string]$port.Description -eq 'UnknownPrinter') {
       Remove-PrintJob -PrinterName '${escapedPrinter}' -ID $jobId -ErrorAction SilentlyContinue
       throw "Printer '${escapedPrinter}' on $portName became unresponsive (UnknownPrinter / No Printer Attached) while sending job $jobId. Rows were NOT marked Printed."
+    }
+    $wmiPrinter = Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq '${escapedPrinter}' } | Select-Object -First 1
+    if ($wmiPrinter -and $wmiPrinter.WorkOffline -eq $true) {
+      Remove-PrintJob -PrinterName '${escapedPrinter}' -ID $jobId -ErrorAction SilentlyContinue
+      throw "Printer '${escapedPrinter}' went Offline (WorkOffline=True) while sending job $jobId. Rows were NOT marked Printed."
     }
   }
 
@@ -376,17 +438,13 @@ while ($true) {
     throw "Print job $jobId on '${escapedPrinter}' did not complete within ${pollTimeoutSec}s (last status: $jStatus). Rows were NOT marked Printed."
   }
 
+  $pollTick++
   Start-Sleep -Milliseconds 400
 }
 `.trim();
 
   try {
-    await execFileAsync('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-EncodedCommand',
-      encodePsCommand(psScript),
-    ]);
+    await runPowerShell(psScript);
   } finally {
     if (fs.existsSync(tempFile)) {
       fs.unlinkSync(tempFile);

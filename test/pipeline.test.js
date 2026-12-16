@@ -7,6 +7,7 @@ import { PNG } from 'pngjs';
 import { resolveConfig } from '../src/config.js';
 import * as configModule from '../src/config.js';
 import { runOnce } from '../src/pipeline.js';
+import { formatPowerShellError } from '../src/printer.js';
 
 const quietLogger = {
   log: () => {},
@@ -222,10 +223,18 @@ test('runOnce rejects and never marks rows Printed when printerTarget fails', as
       tmpDir,
     );
 
-    await assert.rejects(
-      () => runOnce(config, quietLogger),
+    let caughtError = null;
+    try {
+      await runOnce(config, quietLogger);
+    } catch (err) {
+      caughtError = err;
+    }
+    assert.ok(caughtError, 'runOnce must reject on a failing printer target');
+    assert.match(
+      caughtError.message,
       /Printer 'NonExistent_Printer_Test_99999' not found|Failed to open printer|Print job .* failed|did not complete|ECONNREFUSED|timeout/i,
     );
+    assert.equal(/CLIXML|-EncodedCommand|<Objs/i.test(caughtError.message), false);
 
     const csvAfter = fs.readFileSync(csvPath, 'utf8');
     assert.equal(/\bPrinted\b/i.test(csvAfter), false);
@@ -237,4 +246,25 @@ test('runOnce rejects and never marks rows Printed when printerTarget fails', as
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('formatPowerShellError extracts clean message from CLIXML stderr without progress XML or stack noise', () => {
+  const sampleClixml = [
+    '#< CLIXML',
+    '<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">',
+    '<Obj S="progress" RefId="0"><MS><S N="Activity">Preparing modules for first use.</S></MS></Obj>',
+    '<S S="Error">Printer &apos;ZDesigner ZT411-600dpi ZPL&apos; on USB001 is unresponsive._x000D__x000A_</S>',
+    '<S S="Error">At line:17 char:5_x000D__x000A_</S>',
+    '<S S="Error">+     throw "Printer ..."_x000D__x000A_</S>',
+    '<S S="Error">    + CategoryInfo          : OperationStopped: (:String) [], RuntimeException_x000D__x000A_</S>',
+    '</Objs>',
+  ].join('');
+
+  const formatted = formatPowerShellError(
+    sampleClixml,
+    'Command failed: powershell.exe -NoProfile -NonInteractive -EncodedCommand JABFAHI=',
+  );
+
+  assert.equal(formatted, "Printer 'ZDesigner ZT411-600dpi ZPL' on USB001 is unresponsive.");
+  assert.equal(/CLIXML|<Obj|At line:|-EncodedCommand/i.test(formatted), false);
 });
